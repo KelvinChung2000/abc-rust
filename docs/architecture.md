@@ -1,0 +1,119 @@
+# abc-rust architecture
+
+abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference is the ABC source
+(commit 4161992), including its undocumented defaults. Each ported function carries a
+`/// Port of X (file.c).` line naming the ABC function and file.
+
+## Core data
+
+| Module | Contents | ABC sources |
+|---|---|---|
+| `aig` | `Aig`, the struct-of-arrays GIA (`Gia_Man_t`): var 0 is the constant, CIs and ANDs share the var space, COs are a separate literal list. `strash` (`Gia_ManHashAnd`, read-time strash plus cleanup), `dup` (generic duplicators, `Gia_ManCleanup`, `Gia_ManDupNormalize`, `Gia_ManDupMoveLast`), `equiv` (`Gia_Rpr_t` classes), `seq` (`SeqAig`, PIs/ROs and POs/RIs), `random` (`Gia_ManRandom`) | giaHash.c, giaDup.c, giaScl.c, giaUtil.c, giaTim.c, cecClass.c |
+| `tim` | `TimingManager` (`Tim_Man_t`): CIs are the PIs then the box outputs, COs are the box inputs then the POs. Load and save of the `h` section, delay tables, arrival and required propagation through boxes, `Tim_ManReduce` | timMan.c, timDump.c, timBox.c, timTime.c, ifLibBox.c |
+| `design` | `Design`: the AIG plus what ABC keeps beside a `Gia_Man_t` for an XAIG (`pManTime`, `pAigExtra`, `vRegClasses`, `vRegInits`). `dup` holds the box-aware duplicators, `sweep` the shared `Gia_ManSweepWithBoxes` pipeline | giaTim.c, giaSweep.c |
+| `truth` | Truth tables, ISOP and factoring, truth-to-AIG | kitTruth.c, kitIsop.c, kitSop.c, kitFactor.c, kitGraph.c, kitHop.c, giaTruth.c |
+| `sat` | The `SatSolver` trait with bsat's conflict-limit and final-conflict semantics, and `BatSat`, its adapter on the batsat crate (MiniSat 2.2), chosen by the phase 3 `&sweep` benchmark for AND-count parity with ABC (see the spec's SAT paragraph). Passes are generic over the trait | satSolver.c (semantics only) |
+
+## I/O and script
+
+| Module | Contents | ABC sources |
+|---|---|---|
+| `io::aiger` | `read_xaig` reads the AIG and the sections `a`, `h`, `i`, `o`, `r`, `s`, `m`, `n` into an `Xaig { design, mapping, model_name }`, including the init-1 transformation. `write_mapped_aiger` writes the AIG, `a`, `i`, `o`, `h`, `m`, `r`, `s` in Gia_AigerWriteS order | giaAiger.c; Yosys backends/aiger/xaiger.cc, frontends/aiger/aigerparse.cc |
+| `io::lut_library`, `io::box_library` | `read_lut` and `read_box` libraries | ifLibLut.c, ifLibBox.c |
+| `script` | The ABC command-line subset (`read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep`, `&dc2`, `&dch`, `&if`, `&mfs`, `&write`, `echo`, `time`) and the `Session` that runs it | abc.c (command option parsing) |
+| `bin/qor_report` | Runs yosys-abc and abc-rust on the fixtures and tabulates LUTs, levels and edges | none |
+
+## Passes
+
+| Module | Entry points | ABC command | ABC sources |
+|---|---|---|---|
+| `opt::dar` | `dc2`, `dch_snapshots`, `choice_miter` | `&dc2`, the synthesis part of `&dch` | darCore.c, darScript.c, darBalance.c, darRefact.c, darCut.c, darLib.c, darPrec.c, aig*.c, giaAig.c |
+| `opt::dar::strash` | `StrashAig`, ABC's mutable `Aig_Man_t` with fanouts, levels and MFFCs; only dar and dch use it | aigMan.c, aigObj.c, aigTable.c, aigFanout.c, aigMffc.c, aigTiming.c, aigUtil.c |
+| `proof::dch` | `compute_equivalences`, `compute_choices` | `&dch` | dchCore.c, dchMan.c, dchClass.c, dchSim.c, dchSimSat.c, dchSat.c, dchSweep.c, dchCnf.c, dchChoice.c |
+| `proof::csat` | `cbs`, `tas` circuit SAT | used by `&scorr` | giaCSat.c, giaCTas.c |
+| `opt::sweep` | `sweep` | `&sweep` | giaSweep.c, giaEquiv.c |
+| `proof::scorr` | `scorr` | `&scorr` | cecCorr.c, cecClass.c, cecSeq.c, cecSolve.c, cecMan.c |
+| `opt::sfm` | `mfs` | `&mfs` | sfmCore.c, sfmNtk.c, sfmWin.c, sfmSat.c, sfmCnf.c, giaMfs.c |
+| `map` | `map_luts`, `map_network` | `&if` | ifCore.c, ifMap.c, ifCut.c, ifReduce.c, ifTime.c, ifTruth.c, ifMan.c, ifUtil.c, giaIf.c |
+
+## The design value
+
+`Design::new` checks that the CI and CO counts match the timing manager, that the box AIG has one
+CO per box output, that each register class has a Tim PI and PO, and that the inits match the
+classes. It does not require normalisation and does not check box AIG widths; the duplicators
+that need these check them and return a `DesignError`, where ABC asserts.
+
+Flops are not GIA registers (`Gia_ManRegNum` is 0, as in every XAIG). A flop is a pair of a Tim
+PI (its output) and a Tim PO (its input) among the last `reg_box_num` of each, with a clock
+domain from `r` and an init from `s`.
+
+`Design::with_aig` is `Gia_ManTransferTiming`: the same timing manager, box AIG and register data
+around a new AIG with the same CIs and COs.
+
+## Boxed sweeping
+
+`design::sweep::sweep_with_boxes` is `Gia_ManSweepWithBoxes`. `&sweep` calls it with a
+combinational engine (`pParsC`), and `&scorr` calls it with a sequential engine (`pParsS`).
+
+1. `dup_unnormalize` places each box's output CIs after the logic of its inputs.
+2. `dup_collapse` inlines white boxes from the box AIG. It keeps black-box outputs as CIs and
+   flops as registers when `seq` is set (`fSeq = pParsC == NULL`).
+3. The engine computes equivalence classes. `&scorr` with several clock domains runs once per
+   domain (`Gia_ManSweepWithBoxesAndDomains`).
+4. `select_reprs` (`Gia_ManFraigSelectReprs`) and `fraig_reduce` (`Gia_ManFraigReduceGia`) merge
+   the classes.
+5. `dup_with_boxes` (`Gia_ManDupWithBoxes`) rebuilds the boxed AIG. It drops unused boxes and
+   flops, reduces the timing manager and updates the box AIG (`Gia_ManUpdateExtraAig2`).
+6. `dup_normalize` puts the CIs first again.
+
+`&mfs` uses the same design value: `opt::sfm::extract` reads box functions from the box AIG, and
+`opt::sfm::insert` rebuilds the design with `Tim_ManReduce` and `Gia_ManUpdateExtraAig2`.
+
+## Data flow
+
+```text
+input.xaig ──read_xaig──▶ Xaig { Design(raw AIG, tim, box AIG, classes, inits), m, n }
+                              │ strash_and_cleanup + Design::with_aig        (&read)
+                              ▼
+                           Design ──scorr──▶ Design ──sweep──▶ Design        (&scorr, &sweep)
+                              │
+                              ├──dc2 / dch_snapshots + compute_choices──▶ ChoiceAig  (&dc2, &dch)
+                              ▼
+                    map_network(Network, TimingManager) ──▶ LutMapping       (&if)
+                              │
+                              ├──mfs(Design, LutMapping)──▶ Design + LutMapping (&mfs)
+                              ▼
+                    write_mapped_aiger(Design, LutMapping) ──▶ output.aig    (&write)
+```
+
+The session runs `read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep` (with `BatSat`), `&dc2`,
+`&dch` (with `BatSat`), `&if` (`map_network` on the AIG or on the choices of `&dch`, through the
+boxes of the timing manager when it has any), `&mfs` (with `BatSat`) and `&write`. Every command that replaces the AIG drops
+the LUT mapping and the choices, as Abc_FrameUpdateGia does; `&if` on choices installs the AIG
+rebuilt from the chosen structures. A failed sweep is an error where ABC prints a message and keeps
+the AIG. `&dc2` with a timing manager starts the CIs at the levels of `Design::level_with_boxes`
+(Gia_ManLevelWithBoxes), which is an error where ABC falls back to levels without boxes. When
+Gia_ManTestChoices fails, `&dch` keeps the input AIG without choices, as ABC does, if there is no
+timing manager, and is an error otherwise, where ABC keeps choices that `&if` cannot map. `&scorr`
+on a design without flop boxes prints "The network is combinational." and keeps the AIG, mapping and
+choices, as ABC returns before Abc_FrameUpdateGia; with flop boxes and no box AIG it is an error
+where ABC prints and keeps the design. `&mfs` needs a LUT mapping and installs its result with the
+new mapping. `read_xaig` returns the AIG as stored; `&read` strashes it, as Gia_AigerReadFromMemory
+does while reading. The box AIG of `a` is strashed inside the reader, since ABC reads it recursively
+with strashing.
+
+## Tests
+
+- `tests/io_aiger.rs`: header, mapping and section parsing, rejection of malformed files, writer
+  round trips, and the boxed fixture `tests/fixtures/picorv32_xilinx` (generated by
+  `synth_xilinx -flatten -abc9 -dff`) checked against yosys-abc `&ps`.
+- `tests/map_luts.rs`, `tests/script.rs`, `tests/io_libraries.rs`: mapper, session and library
+  parsing. `tests/script.rs` also checks against yosys-abc the AND count after `&sweep` and after
+  `&dc2`, and the LUT count and levels after `&dch -f -r; &if`, the AND count after `&scorr`, and
+  LUTs, edges and levels after the full script with `&mfs` against ABC built at 4161992, including
+  the boxed `picorv32_xilinx` script and its `&ps` box counts.
+- `tests/yosys_e2e.rs`: Yosys `abc9 -exe abc-rust` flows checked with `equiv_opt` (the picorv32
+  run is `--ignored`), and `synth_xilinx -flatten -abc9 -dff` with abc-rust checked by yosys-abc
+  `&verify -s` through the boxes.
+- `qor-report` compares LUTs, levels and edges against yosys-abc on the `*_k*` fixtures that
+  `scripts/gen_fixtures.sh` generates.
