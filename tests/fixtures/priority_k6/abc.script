@@ -1,0 +1,16 @@
+echo + read_lut _tmp_yosys-abc-eNluhc/lutdefs.txt;
+read_lut _tmp_yosys-abc-eNluhc/lutdefs.txt;
+echo + read_box "/tmp/claude-1000/abc-rust-fixture.exZsB6/_tmp_yosys-abc-eNluhc/input.box";
+read_box "/tmp/claude-1000/abc-rust-fixture.exZsB6/_tmp_yosys-abc-eNluhc/input.box";
+echo + &read _tmp_yosys-abc-eNluhc/input.xaig;
+&read _tmp_yosys-abc-eNluhc/input.xaig;
+echo + &ps;
+&ps;
+echo + &if -v;
+&if -v;
+echo + &ps -l;
+&ps -l;
+echo + &write -n _tmp_yosys-abc-eNluhc/output.aig;
+&write -n _tmp_yosys-abc-eNluhc/output.aig;
+echo + time;
+time

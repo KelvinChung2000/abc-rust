@@ -1,0 +1,30 @@
+[package]
+name = "abc-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Rust reimplementation of the ABC LUT-mapping path driven by Yosys abc9"
+autobins = false
+
+[lib]
+name = "abc_rust"
+path = "src/lib.rs"
+
+[[bin]]
+name = "abc-rust"
+path = "src/main.rs"
+
+[[bin]]
+name = "qor-report"
+path = "src/bin/qor_report.rs"
+
+[dependencies]
+batsat = "0.6"
+clap = { version = "4", features = ["derive"] }
+rustc-hash = "2"
+tempfile = "3"
+thiserror = "2"
+
+[dev-dependencies]
+rstest = "0.26"
+tempfile = "3"

@@ -1,0 +1,12 @@
+$__DFF_P__$abc9_flop 1 1 3 1
+#C D Q
+0 0 0 # $_DFF_[NP]_.D
+
+$__DFF_N__$abc9_flop 2 1 3 1
+#C D Q
+0 0 0 # $_DFF_[NP]_.D
+
+$__ABC9_DELAY 3 0 1 1
+#I
+0 # O
+
