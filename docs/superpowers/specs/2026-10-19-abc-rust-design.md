@@ -111,13 +111,13 @@ Tests are parameterised over designs, K values and flows, so a new benchmark is 
 
 ## Benchmarking
 
-The QoR harness runs ABC and abc-rust on the same `input.xaig`, `input.lut` and `input.box` and reports LUT count, logic depth, edge count and runtime per design. The design set is the three reference flows plus the EPFL combinational benchmark suite (<https://github.com/lsils/benchmarks>), converted to XAIG through Yosys. Results are compared per pass where both tools expose the intermediate network, so a regression is attributed to the pass that caused it.
+The QoR harness runs ABC and abc-rust on the same `input.xaig`, `input.lut` and `input.box` and reports LUT count, logic depth, edge count and runtime per design. The design set is the three reference flows plus the EPFL combinational benchmark suite (<https://github.com/lsils/benchmarks>), converted to XAIG through Yosys. Results are compared per pass where both tools expose the intermediate network, so a regression is attributed to the pass that caused it. `qor-report full-flow` produces this per-pass comparison in `docs/qor/full_flow.md`.
 
 The reference ABC binary is the `yosys-abc` bundled with Yosys 0.68 (git `38e001a`), which produced every number in this document. It reports only "ABC 1.01" and its source commit in the YosysHQ ABC fork was not identified, so the harness records the binary's SHA-256 with each result. Source citations refer to berkeley-abc `4161992` and Yosys `365bb88`, which are reading references and may differ in detail from the binary. A change of the reference binary regenerates the baseline table.
 
 ## Phasing
 
-Each phase ends with abc-rust running inside Yosys on the reference flows and the QoR table regenerated.
+Each phase ends with abc-rust running inside Yosys on the reference flows and the QoR table regenerated. Phase 1's table is `docs/qor/phase1.md`, and `docs/qor/full_flow.md` covers every pass of the abc9 script.
 
 1. XAIG and AIGER I/O, the LUT library reader, the AIG arena and `&if` alone. Yosys's `abc9.script.default.fast` script is `&if` only, so this phase has a direct ABC counterpart on identical input.
 2. `opt/dar` (`&dc2`): balancing, rewriting with ABC's precomputed 4-input subgraph library and refactoring.
