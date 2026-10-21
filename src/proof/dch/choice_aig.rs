@@ -1,72 +1,26 @@
-//! The choice network handed to `&if`, in GIA's sibling layout (giaAig.c, giaEquiv.c).
+//! Conversion of dch's choice network into the [`ChoiceAig`] handed to `&if` (giaAig.c).
 
+use crate::aig::choice::ChoiceAig;
 use crate::aig::{Aig, Lit, Var};
 
 use super::DchError;
 use super::choice::ChoiceNetwork;
 use super::traverse::{Dfs, run_dfs};
 
-/// An AIG with structural choices, laid out as ABC's `Gia_Man_t` with `pSibls` after `&dch`.
-///
-/// A choice class is a chain `head -> s1 -> s2 -> ...` over [`ChoiceAig::next_choice`]. The
-/// invariants, which `&if` (Gia_ManFromIfAig / If_ManCreateChoice) relies on:
-///
-/// 1. Every chain member is an AND. Ids strictly decrease along a chain, so the head is the
-///    largest var of its class and every member precedes it in topological order.
-/// 2. A var belongs to at most one chain; [`ChoiceAig::representative`] of each non-head member
-///    is its head, and `None` for heads and vars outside any class. This is the reverse of the
-///    usual GIA convention where the representative is the smallest var.
-/// 3. Non-head members have no fanout: no AND fanin and no CO refers to them
-///    (Gia_ManTestChoices). AND fanins and COs refer only to heads, non-members, CIs and the
-///    constant, so `&if` marks heads as fanout drivers and attaches the chain there.
-/// 4. Members are functionally equal to the head up to complement: with `phase(v)` the value of
-///    `v` under the all-zero CI assignment, `v == head ^ (phase(v) ^ phase(head))`.
-/// 5. No member's TFI, followed through fanins and chains, contains another member of its own
-///    class, so expanding choices creates no combinational loop.
-/// 6. AND fanins are stored with the smaller literal first, as Gia_ManAppendAnd does.
-#[derive(Clone, Debug)]
-pub struct ChoiceAig {
-    aig: Aig,
-    next_choice: Vec<Option<Var>>,
-    representative: Vec<Option<Var>>,
-}
-
-impl ChoiceAig {
-    pub fn aig(&self) -> &Aig {
-        &self.aig
-    }
-
-    /// Next member of the chain through `var` (`Gia_ObjSibl`), a smaller var.
-    pub fn next_choice(&self, var: Var) -> Option<Var> {
-        self.next_choice[var.index()]
-    }
-
-    /// Head of the class of a non-head member (`Gia_ObjRepr` after
-    /// Gia_ManDeriveReprsFromSibls).
-    pub fn representative(&self, var: Var) -> Option<Var> {
-        self.representative[var.index()]
-    }
-
-    /// Members after `head`, in chain order.
-    pub fn choices(&self, head: Var) -> impl Iterator<Item = Var> + '_ {
-        std::iter::successors(self.next_choice(head), |&var| self.next_choice(var))
-    }
-
-    /// Port of Gia_ManTestChoices (giaAig.c): fails if a chain member has fanout.
-    pub fn check_member_fanouts(&self) -> Result<(), DchError> {
-        let fanouts = self.aig.fanout_counts();
-        for var in self.aig.and_vars() {
-            if let Some(member) = self.next_choice(var)
-                && fanouts[member.index()] > 0
-            {
-                return Err(DchError::ChoiceMemberHasFanout {
-                    member,
-                    fanouts: fanouts[member.index()],
-                });
-            }
+/// Port of Gia_ManTestChoices (giaAig.c): fails if a chain member has fanout.
+fn test_choices(aig: &Aig, next_choice: &[Option<Var>]) -> Result<(), DchError> {
+    let fanouts = aig.fanout_counts();
+    for var in aig.and_vars() {
+        if let Some(member) = next_choice[var.index()]
+            && fanouts[member.index()] > 0
+        {
+            return Err(DchError::ChoiceMemberHasFanout {
+                member,
+                fanouts: fanouts[member.index()],
+            });
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// Gia_ManFromAigChoices_rec (giaAig.c): visits fanin0, fanin1, then the next chain member, and
@@ -127,8 +81,8 @@ impl Dfs for FromAigChoices<'_> {
     }
 }
 
-/// Port of Gia_ManFromAigChoices (giaAig.c) with Gia_ManDeriveReprsFromSibls (giaEquiv.c).
-pub(crate) fn from_aig_choices(source: &ChoiceNetwork) -> ChoiceAig {
+/// Port of Gia_ManFromAigChoices (giaAig.c) followed by Gia_ManTestChoices.
+pub(crate) fn from_aig_choices(source: &ChoiceNetwork) -> Result<ChoiceAig, DchError> {
     let mut state = FromAigChoices {
         source,
         target: Aig::new(),
@@ -146,24 +100,8 @@ pub(crate) fn from_aig_choices(source: &ChoiceNetwork) -> ChoiceAig {
         let driver = state.map(co);
         state.target.add_co(driver);
     }
-    let num_vars = state.target.num_vars();
     let mut next_choice = state.next_choice;
-    next_choice.resize(num_vars, None);
-    let mut representative: Vec<Option<Var>> = vec![None; num_vars];
-    for index in 0..num_vars {
-        if next_choice[index].is_none() || representative[index].is_some() {
-            continue;
-        }
-        let head = Var::from_index(index);
-        let mut member = next_choice[index];
-        while let Some(var) = member {
-            representative[var.index()] = Some(head);
-            member = next_choice[var.index()];
-        }
-    }
-    ChoiceAig {
-        aig: state.target,
-        next_choice,
-        representative,
-    }
+    next_choice.resize(state.target.num_vars(), None);
+    test_choices(&state.target, &next_choice)?;
+    Ok(ChoiceAig::new(state.target, next_choice)?)
 }

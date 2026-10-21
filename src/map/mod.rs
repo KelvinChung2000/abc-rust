@@ -1,4 +1,3 @@
-pub mod choice;
 mod cost;
 pub mod cuts;
 pub mod lut_map;
@@ -8,7 +7,6 @@ mod reduce;
 mod subject;
 
 pub use crate::tim::TimingManager;
-pub use choice::{ChoiceAig, ChoiceError};
 pub use cuts::{Cut, MAX_CUT_SIZE};
 pub use lut_map::{
     MapError, MapInput, MapLutParams, MapOutcome, MapWarning, MappedNetwork, Network, RoundKind,

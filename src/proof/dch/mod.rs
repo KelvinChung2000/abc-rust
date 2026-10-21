@@ -20,11 +20,10 @@ use std::num::NonZeroUsize;
 
 use thiserror::Error;
 
+use crate::aig::choice::{ChoiceAig, ChoiceError};
 use crate::aig::random::Random;
 use crate::aig::{Aig, Lit, Node, Var};
 use crate::sat::SatSolver;
-
-pub use choice_aig::ChoiceAig;
 
 /// Dch_Pars_t (dch.h) fields that reach the equivalence and choice computation. `Default` is
 /// Dch_ManSetDefaultParams (dchCore.c); `&sweep` uses it with its `-W -C -S -t` overrides.
@@ -85,6 +84,9 @@ pub enum DchError {
     /// and keeps the choices when there is one; the session rejects both.
     #[error("choice member {member:?} has {fanouts} fanouts")]
     ChoiceMemberHasFanout { member: Var, fanouts: u32 },
+    /// The choices violate a [`ChoiceAig`] invariant other than member fanout.
+    #[error(transparent)]
+    Choices(#[from] ChoiceError),
 }
 
 /// Proved equivalences of an AIG (`pReprs` after Dch_ComputeEquivalences), indexed by var.
@@ -188,7 +190,5 @@ pub fn compute_choices<S: SatSolver>(
     let reprs = compute_equivalences(&total, params, new_solver)?;
     let choices = choice::derive_choice_aig(&total, &reprs, params.skip_redundant_support);
     let guided = choice::dup_dfs(&choices);
-    let result = choice_aig::from_aig_choices(&guided);
-    result.check_member_fanouts()?;
-    Ok(result)
+    choice_aig::from_aig_choices(&guided)
 }

@@ -3,9 +3,9 @@
 
 use thiserror::Error;
 
+use crate::aig::choice::ChoiceAig;
 use crate::aig::{Aig, Lit, Node, Var};
 use crate::io::LutLibrary;
-use crate::map::choice::ChoiceAig;
 use crate::map::mapper::Mapper;
 use crate::map::mapping::{Lut, LutMapping};
 use crate::map::subject::{Step, Subject};

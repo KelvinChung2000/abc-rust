@@ -1,5 +1,6 @@
 //! And-inverter graph held in an index-based arena (the GIA layout).
 
+pub mod choice;
 pub mod dup;
 pub mod equiv;
 pub mod random;

@@ -1,15 +1,23 @@
-//! Structural choices as `&if` reads them: an AIG plus per-var links to the next equivalent node
-//! (GIA `pSibls`, as produced by `&dch`).
+//! Structural choices: an AIG plus a side table linking each var to the next member of its
+//! choice class (GIA `pSibls`). Choice generators (`&dch` now) build a [`ChoiceAig`] and `&if`
+//! maps over it.
 //!
-//! Invariants checked by [`ChoiceAig::new`]:
+//! A class is a chain `head -> s1 -> s2 -> ...` over [`ChoiceAig::next`]. Invariants checked by
+//! [`ChoiceAig::new`]:
 //! - `next` has one entry per var; only AND vars link, and only to a lower AND var, so chains
-//!   are acyclic and run from the class representative (the highest var) downwards.
+//!   are acyclic and the head is the largest var of its class.
 //! - Every var is linked to by at most one var, so classes are disjoint chains.
-//! - Members other than the head have no fanout (`Dch_DeriveChoiceAigNode` adds only
-//!   unreferenced nodes); the mapper drops their trivial cut, so a fanout could not be mapped.
+//! - Members other than the head have no fanout (Gia_ManTestChoices): AND fanins and COs refer
+//!   only to heads, non-members, CIs and the constant. The mapper drops a member's trivial cut,
+//!   so a fanout could not be mapped.
 //! - No AND has a constant fanin or two fanins on the same var (the AIG is strashed).
 //!
-//! Not checked: the members of a class are functionally equivalent up to complement.
+//! Not checked; `&if` relies on the first two:
+//! - Members are functionally equal to the head up to complement: with `phase(v)` the value of
+//!   `v` under the all-zero CI assignment, `v == head ^ (phase(v) ^ phase(head))`.
+//! - No member's TFI, followed through fanins and chains, contains another member of its own
+//!   class, so expanding choices creates no combinational loop.
+//! - AND fanins are stored with the smaller literal first, as Gia_ManAppendAnd stores them.
 
 use thiserror::Error;
 

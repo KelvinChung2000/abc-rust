@@ -6,13 +6,14 @@ use std::time::Instant;
 
 use thiserror::Error;
 
+use crate::aig::Aig;
+use crate::aig::choice::{ChoiceAig, ChoiceError};
 use crate::aig::strash::strash_and_cleanup;
-use crate::aig::{Aig, Var};
 use crate::design::{Design, DesignError};
 use crate::io::{AigerError, BoxLibrary, LibraryError, LutLibrary, read_xaig, write_mapped_aiger};
 use crate::map::{
-    ChoiceAig, ChoiceError, LutMapping, MapError, MapInput, MappedNetwork, MappingError, Network,
-    TimingManager, map_network,
+    LutMapping, MapError, MapInput, MappedNetwork, MappingError, Network, TimingManager,
+    map_network,
 };
 use crate::opt::dar::{DarError, Dc2Params, DchSnapshotParams, choice_miter, dc2, dch_snapshots};
 use crate::opt::sfm::{MfsError, MfsOutput, mfs};
@@ -393,18 +394,14 @@ impl Session {
         let miter = choice_miter(&snapshots);
         match dch::compute_choices(&miter, snapshots.len(), params, BatSat::default) {
             Ok(choices) => {
-                let aig = choices.aig().clone();
-                let links = (0..aig.num_vars())
-                    .map(|index| choices.next_choice(Var::from_index(index)))
-                    .collect();
-                let choices = ChoiceAig::new(aig.clone(), links)?;
-                self.update_aig(aig)?;
+                self.update_aig(choices.aig().clone())?;
                 self.choices = Some(choices);
                 Ok(())
             }
             Err(error @ DchError::ChoiceMemberHasFanout { .. }) => {
                 Err(SessionError::DchUnmappableChoices(error))
             }
+            Err(DchError::Choices(error)) => Err(SessionError::Choices(error)),
             Err(error) => Err(error.into()),
         }
     }
