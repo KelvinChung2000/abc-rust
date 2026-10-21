@@ -1,107 +1,18 @@
-//! Runs `yosys-abc` and abc-rust on the fixtures and prints Markdown QoR tables. QoR is reported,
-//! never asserted; only invalid mappings fail the run.
-//!
-//! The default mode maps every `<design>_k<K>` fixture with the same `&if` script. `full-flow`
-//! runs the Yosys abc9 script `&scorr; &sweep; &dc2; &dch -f -r; &if; &mfs` on every fixture and
-//! reports the counts after each pass, so a difference is attributed to the pass that caused it.
-//!
-//! abc-rust runs in-process through [`run_script`], the entry point of the `abc-rust` binary,
-//! because `cargo run --bin qor-report` does not rebuild a sibling `abc-rust` executable.
+//! `full-flow`: the abc9 script with `&ps` after every pass, compared per pass.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::time::Instant;
+use std::path::Path;
+use std::process::Command;
 
-use abc_rust::io::{AigerError, LibraryError, LutLibrary, read_xaig};
-use abc_rust::map::{MappingError, MappingStats};
-use abc_rust::script::{RunError, run_script};
-use clap::{Parser, Subcommand};
+use abc_rust::io::LutLibrary;
 use thiserror::Error;
 
-#[derive(Parser, Debug)]
-#[command(name = "qor-report", about = "Compare abc-rust QoR against ABC")]
-struct Cli {
-    /// Directory holding `<design>_k<K>/` and `<design>_xilinx/` fixture directories.
-    #[arg(long)]
-    fixtures: PathBuf,
-    /// Path to the reference `yosys-abc` binary.
-    #[arg(long)]
-    abc: PathBuf,
-    /// Without a mode, maps the `<design>_k<K>` fixtures with `&if` alone.
-    #[command(subcommand)]
-    mode: Option<Mode>,
-}
-
-#[derive(Subcommand, Debug)]
-enum Mode {
-    /// Run `&scorr; &sweep; &dc2; &dch -f -r; &if; &mfs` and report the counts after each pass.
-    FullFlow {
-        /// ABC binary that is the `&mfs` reference on fixtures without boxes, where yosys-abc
-        /// 0.68 skips `&mfs`.
-        #[arg(long)]
-        mfs_abc: PathBuf,
-    },
-}
+use crate::fixture::{
+    Fixture, FixtureKind, Tool, execute, fixtures, read_lut_library, written_stats,
+};
+use crate::{Cli, ReportError, io_error};
 
 #[derive(Error, Debug)]
-enum ReportError {
-    #[error("{}: {source}", path.display())]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("abc-rust failed on {fixture}: {source}")]
-    AbcRustFailed {
-        fixture: String,
-        #[source]
-        source: Box<RunError>,
-    },
-    #[error("fixture directory name `{name}` is neither `<design>_k<K>` nor `<design>_xilinx`")]
-    FixtureName { name: String },
-    #[error("{} has {found} `&if` commands; expected one", path.display())]
-    IfCommand { path: PathBuf, found: usize },
-    #[error("{tool} failed on {fixture} with {status}:\n{log}")]
-    ToolFailed {
-        tool: &'static str,
-        fixture: String,
-        status: std::process::ExitStatus,
-        log: String,
-    },
-    #[error("{tool} output on {fixture}: {problem}")]
-    FlowOutput {
-        tool: &'static str,
-        fixture: String,
-        #[source]
-        problem: FlowProblem,
-    },
-    #[error("sha256sum gave no digest for {}:\n{output}", path.display())]
-    Digest { path: PathBuf, output: String },
-    #[error("{}: {source}", path.display())]
-    Aiger {
-        path: PathBuf,
-        #[source]
-        source: AigerError,
-    },
-    #[error("{}: {source}", path.display())]
-    Library {
-        path: PathBuf,
-        #[source]
-        source: LibraryError,
-    },
-    #[error("{} has no `m` mapping section", path.display())]
-    MissingMapping { path: PathBuf },
-    #[error("{tool} wrote an invalid mapping to {}: {source}", path.display())]
-    InvalidMapping {
-        tool: &'static str,
-        path: PathBuf,
-        #[source]
-        source: MappingError,
-    },
-}
-
-#[derive(Error, Debug)]
-enum FlowProblem {
+pub(crate) enum FlowProblem {
     #[error("unknown pass marker `{0}`")]
     UnknownMarker(String),
     #[error("pass markers {found:?} are not {expected:?}")]
@@ -113,225 +24,12 @@ enum FlowProblem {
     MissingCount { pass: Pass, key: &'static str },
 }
 
-enum FixtureKind {
-    /// `abc9 -lut <K>`, with `lutdefs.txt`.
-    Lut { design: String, k: usize },
-    /// `synth_xilinx -abc9 -dff`, with `input.lut`, boxes and flop boxes.
-    Xilinx,
-}
-
-struct Fixture {
-    name: String,
-    kind: FixtureKind,
-    dir: PathBuf,
-}
-
-impl Fixture {
-    fn lut_library(&self) -> PathBuf {
-        self.dir.join(match self.kind {
-            FixtureKind::Lut { .. } => "lutdefs.txt",
-            FixtureKind::Xilinx => "input.lut",
-        })
-    }
-}
-
-struct Run {
-    stats: MappingStats,
-    seconds: f64,
-}
-
-fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> ReportError + '_ {
-    move |source| ReportError::Io {
-        path: path.to_owned(),
-        source,
-    }
-}
-
-/// The `<design>_k<K>` fixtures sorted by design and K, then the `<design>_xilinx` fixtures.
-fn fixtures(root: &Path) -> Result<Vec<Fixture>, ReportError> {
-    let root = root.canonicalize().map_err(io_error(root))?;
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(&root).map_err(io_error(&root))? {
-        let entry = entry.map_err(io_error(&root))?;
-        if !entry.path().is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let lut = name
-            .rsplit_once("_k")
-            .and_then(|(d, k)| Some((d.to_owned(), k.parse::<usize>().ok()?)));
-        let kind = match lut {
-            Some((design, k)) => FixtureKind::Lut { design, k },
-            None if name.ends_with("_xilinx") => FixtureKind::Xilinx,
-            None => return Err(ReportError::FixtureName { name }),
-        };
-        out.push(Fixture {
-            name,
-            kind,
-            dir: entry.path(),
-        });
-    }
-    out.sort_by(|a, b| match (&a.kind, &b.kind) {
-        (FixtureKind::Lut { design: da, k: ka }, FixtureKind::Lut { design: db, k: kb }) => {
-            da.cmp(db).then(ka.cmp(kb))
-        }
-        (FixtureKind::Lut { .. }, FixtureKind::Xilinx) => std::cmp::Ordering::Less,
-        (FixtureKind::Xilinx, FixtureKind::Lut { .. }) => std::cmp::Ordering::Greater,
-        (FixtureKind::Xilinx, FixtureKind::Xilinx) => a.name.cmp(&b.name),
-    });
-    Ok(out)
-}
-
-enum Tool<'a> {
-    YosysAbc(&'a Path),
-    /// The `&mfs` reference on fixtures without boxes.
-    MfsAbc(&'a Path),
-    AbcRust,
-}
-
-impl Tool<'_> {
-    fn name(&self) -> &'static str {
-        match self {
-            Tool::YosysAbc(_) => "yosys-abc",
-            Tool::MfsAbc(_) => "mfs-abc",
-            Tool::AbcRust => "abc-rust",
-        }
-    }
-}
-
-/// Runs `script` in `scratch` and returns the tool's output and its wall-clock seconds.
-fn execute(
-    tool: &Tool,
-    fixture: &Fixture,
-    script: &str,
-    scratch: &Path,
-) -> Result<(String, f64), ReportError> {
-    let name = tool.name();
-    let script_path = scratch.join(format!("{name}.script"));
-    std::fs::write(&script_path, script).map_err(io_error(&script_path))?;
-
-    let start = Instant::now();
-    match tool {
-        Tool::YosysAbc(exe) | Tool::MfsAbc(exe) => {
-            let result = Command::new(exe)
-                .arg("-s")
-                .arg("-f")
-                .arg(&script_path)
-                .current_dir(scratch)
-                .output()
-                .map_err(io_error(exe))?;
-            let seconds = start.elapsed().as_secs_f64();
-            let log = format!(
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            if !result.status.success() {
-                return Err(ReportError::ToolFailed {
-                    tool: name,
-                    fixture: fixture.dir.display().to_string(),
-                    status: result.status,
-                    log,
-                });
-            }
-            Ok((log, seconds))
-        }
-        Tool::AbcRust => {
-            let mut log = Vec::new();
-            run_script(script, &mut log).map_err(|source| ReportError::AbcRustFailed {
-                fixture: fixture.dir.display().to_string(),
-                source: Box::new(source),
-            })?;
-            let seconds = start.elapsed().as_secs_f64();
-            Ok((String::from_utf8_lossy(&log).into_owned(), seconds))
-        }
-    }
-}
-
-/// Reads the mapping `tool` wrote to `output`, validates it and returns its stats.
-fn written_stats(
-    tool: &'static str,
-    output: &Path,
-    library: &LutLibrary,
-) -> Result<MappingStats, ReportError> {
-    let bytes = std::fs::read(output).map_err(io_error(output))?;
-    let xaig = read_xaig(&bytes, None).map_err(|source| ReportError::Aiger {
-        path: output.to_owned(),
-        source,
-    })?;
-    let mapping = xaig.mapping.ok_or_else(|| ReportError::MissingMapping {
-        path: output.to_owned(),
-    })?;
-    mapping
-        .validate(xaig.design.aig(), library.max_lut_size())
-        .map_err(|source| ReportError::InvalidMapping {
-            tool,
-            path: output.to_owned(),
-            source,
-        })?;
-    Ok(mapping.stats(xaig.design.aig()))
-}
-
-fn run_tool(tool: Tool, fixture: &Fixture, library: &LutLibrary) -> Result<Run, ReportError> {
-    let name = tool.name();
-    let scratch = tempfile::tempdir().map_err(io_error(Path::new("temporary directory")))?;
-    let output = scratch.path().join(format!("{name}.aig"));
-    let script = format!(
-        "read_lut {dir}/lutdefs.txt; read_box {dir}/input.box; &read {dir}/input.xaig; &ps; &if -v; &ps -l; &write -n {out}\n",
-        dir = fixture.dir.display(),
-        out = output.display(),
-    );
-    let (_, seconds) = execute(&tool, fixture, &script, scratch.path())?;
-    Ok(Run {
-        stats: written_stats(name, &output, library)?,
-        seconds,
-    })
-}
-
-fn read_lut_library(path: &Path) -> Result<LutLibrary, ReportError> {
-    let text = std::fs::read_to_string(path).map_err(io_error(path))?;
-    LutLibrary::parse(&text).map_err(|source| ReportError::Library {
-        path: path.to_owned(),
-        source,
-    })
-}
-
-fn report(cli: &Cli) -> Result<String, ReportError> {
-    let mut table = String::from(
-        "| Design | K | ABC LUTs | ABC levels | ABC edges | ABC s | abc-rust LUTs | abc-rust levels | abc-rust edges | abc-rust s | LUT ratio |\n\
-         |---|---|---|---|---|---|---|---|---|---|---|\n",
-    );
-    for fixture in fixtures(&cli.fixtures)? {
-        let FixtureKind::Lut { design, k } = &fixture.kind else {
-            continue;
-        };
-        let library = read_lut_library(&fixture.dir.join("lutdefs.txt"))?;
-        let abc = run_tool(Tool::YosysAbc(&cli.abc), &fixture, &library)?;
-        let ours = run_tool(Tool::AbcRust, &fixture, &library)?;
-        table.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {:.3} | {} | {} | {} | {:.3} | {:.3} |\n",
-            design,
-            k,
-            abc.stats.lut_count,
-            abc.stats.levels,
-            abc.stats.edge_count,
-            abc.seconds,
-            ours.stats.lut_count,
-            ours.stats.levels,
-            ours.stats.edge_count,
-            ours.seconds,
-            ours.stats.lut_count as f64 / abc.stats.lut_count as f64,
-        ));
-    }
-    Ok(table)
-}
-
 /// Echoed after each pass so that its `&ps` lines can be told apart in the output.
 const PASS_MARKER: &str = "qor-pass";
 
 /// The passes of the full flow; `&read` stands for the input as read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Pass {
+pub(crate) enum Pass {
     Read,
     Scorr,
     Sweep,
@@ -596,7 +294,7 @@ fn counts_cells(counts: &PassCounts) -> String {
     )
 }
 
-fn full_flow_report(cli: &Cli, mfs_abc: &Path) -> Result<String, ReportError> {
+pub(crate) fn report(cli: &Cli, mfs_abc: &Path) -> Result<String, ReportError> {
     let mut out = format!(
         "Reference binaries:\n\n- yosys-abc `{}`, SHA-256 `{}`\n- mfs-abc `{}`, SHA-256 `{}`\n\n",
         cli.abc.display(),
@@ -708,22 +406,4 @@ fn full_flow_report(cli: &Cli, mfs_abc: &Path) -> Result<String, ReportError> {
     out.push('\n');
     out.push_str(&times);
     Ok(out)
-}
-
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match &cli.mode {
-        None => report(&cli),
-        Some(Mode::FullFlow { mfs_abc }) => full_flow_report(&cli, mfs_abc),
-    };
-    match result {
-        Ok(table) => {
-            print!("{table}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("Error: {e}");
-            ExitCode::FAILURE
-        }
-    }
 }

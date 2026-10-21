@@ -21,7 +21,7 @@ abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference 
 | `io::aiger` | `read_xaig` reads the AIG and the sections `a`, `h`, `i`, `o`, `r`, `s`, `m`, `n` into an `Xaig { design, mapping, model_name }`, including the init-1 transformation. `write_mapped_aiger` writes the AIG, `a`, `i`, `o`, `h`, `m`, `r`, `s` in Gia_AigerWriteS order | giaAiger.c; Yosys backends/aiger/xaiger.cc, frontends/aiger/aigerparse.cc |
 | `io::lut_library`, `io::box_library` | `read_lut` and `read_box` libraries | ifLibLut.c, ifLibBox.c |
 | `script` | The ABC command-line subset (`read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep`, `&dc2`, `&dch`, `&if`, `&mfs`, `&write`, `echo`, `time`) and the `Session` that runs it | abc.c (command option parsing) |
-| `bin/qor_report` | Runs yosys-abc and abc-rust on the fixtures and tabulates LUTs, levels and edges after `&if`, or with `full-flow` the counts after every pass of the abc9 script | none |
+| `bin/qor_report` | Runs yosys-abc and abc-rust on the fixtures and tabulates LUTs, levels and edges after `&if` (`phase1`), or with `full-flow` the counts after every pass of the abc9 script (`full_flow`); `fixture` discovers fixtures and runs the tools | none |
 
 ## Passes
 

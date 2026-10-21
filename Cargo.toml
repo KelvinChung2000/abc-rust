@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "qor-report"
-path = "src/bin/qor_report.rs"
+path = "src/bin/qor_report/main.rs"
 
 [dependencies]
 batsat = "0.6"
