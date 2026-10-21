@@ -1,6 +1,7 @@
 //! DAG-aware AIG rewriting (ABC's src/opt/dar): the `&dc2` script and the synthesis snapshots of
 //! `&dch`.
 
+mod aig_man;
 mod balance;
 mod cut;
 mod gia;
@@ -10,7 +11,6 @@ mod npn;
 mod refactor;
 mod rewrite;
 mod script;
-mod strash;
 
 pub use gia::choice_miter;
 
@@ -54,15 +54,15 @@ pub struct DchSnapshotParams {
 /// Port of Gia_ManCompress2 (giaAig.c) as `&dc2` calls it: Gia_ManToAig, Dar_ManCompress2,
 /// Gia_ManFromAig.
 pub fn dc2(aig: &Aig, params: &Dc2Params) -> Result<Aig, DarError> {
-    let strash = gia::to_strash(aig, params.ci_levels.as_deref())?;
-    let result = script::compress2(&strash, params.update_level);
-    Ok(gia::from_strash(&result))
+    let man = gia::to_aig_man(aig, params.ci_levels.as_deref())?;
+    let result = script::compress2(&man, params.update_level);
+    Ok(gia::from_aig_man(&result))
 }
 
 /// Port of the synthesis part of Gia_ManPerformDch (giaAig.c) and Dar_ManChoiceNew
 /// (darScript.c): Gia_ManDup, Gia_ManToAig, Aig_ManDupDfs and Dar_NewChoiceSynthesis up to,
 /// not including, Gia_ManChoiceMiter. Returns the three snapshots in ABC's miter order.
 pub fn dch_snapshots(aig: &Aig, params: &DchSnapshotParams) -> Result<Vec<Aig>, DarError> {
-    let strash = gia::to_strash(aig, None)?.dup_dfs();
-    Ok(script::new_choice_synthesis(strash, params.light_synthesis))
+    let man = gia::to_aig_man(aig, None)?.dup_dfs();
+    Ok(script::new_choice_synthesis(man, params.light_synthesis))
 }

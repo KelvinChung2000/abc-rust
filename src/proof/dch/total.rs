@@ -1,23 +1,17 @@
 //! Conversion of the snapshot miter into the total AIG that dch sweeps (giaAig.c).
 
+use crate::aig::dup::copy_lit;
 use crate::aig::{Aig, Lit, Node, Var};
 
 use super::DchError;
-use super::strash::StrashAig;
+use super::phased_strash::PhasedStrash;
 use super::traverse::{Dfs, run_dfs};
 
 /// Gia_ManToAig_rec (giaAig.c): post-order over fanin0 then fanin1, strashing on exit.
 struct ToAig<'a> {
     source: &'a Aig,
-    target: StrashAig,
+    target: PhasedStrash,
     copy: Vec<Option<Lit>>,
-}
-
-impl ToAig<'_> {
-    fn map(&self, lit: Lit) -> Lit {
-        let base = self.copy[lit.var().index()].expect("fanin copied before its fanout");
-        if lit.is_complemented() { !base } else { base }
-    }
 }
 
 impl Dfs for ToAig<'_> {
@@ -36,7 +30,9 @@ impl Dfs for ToAig<'_> {
         let Node::And { fanin0, fanin1 } = self.source.node(var) else {
             unreachable!("only ANDs are expanded")
         };
-        let lit = self.target.and(self.map(fanin0), self.map(fanin1));
+        let lit = self
+            .target
+            .and(copy_lit(&self.copy, fanin0), copy_lit(&self.copy, fanin1));
         self.copy[var.index()] = Some(lit);
     }
 }
@@ -54,7 +50,7 @@ pub(crate) fn miter_to_total_aig(miter: &Aig, num_snapshots: usize) -> Result<Ai
     }
     let mut state = ToAig {
         source: miter,
-        target: StrashAig::new(),
+        target: PhasedStrash::new(),
         copy: vec![None; miter.num_vars()],
     };
     state.copy[Var::CONST.index()] = Some(Lit::FALSE);
@@ -64,7 +60,7 @@ pub(crate) fn miter_to_total_aig(miter: &Aig, num_snapshots: usize) -> Result<Ai
     for (index, &co) in miter.cos().iter().enumerate() {
         run_dfs(&mut state, co.var());
         if index % num_snapshots == 0 {
-            let driver = state.map(co);
+            let driver = copy_lit(&state.copy, co);
             state.target.add_co(driver);
         }
     }

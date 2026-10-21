@@ -5,7 +5,7 @@ use crate::sat::{SatLit, SatOutcome, SatSolver};
 
 use super::DchParams;
 use super::cnf::{self, SatVarMap, sat_lit};
-use super::strash::StrashAig;
+use super::phased_strash::PhasedStrash;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Equivalence {
@@ -72,7 +72,7 @@ impl<S: SatSolver, F: FnMut() -> S> SatSession<S, F> {
     }
 
     /// Port of Dch_NodesAreEquiv (dchSat.c). `old` is the representative's fraig var.
-    pub fn nodes_are_equiv(&mut self, fraig: &StrashAig, old: Var, new: Var) -> Equivalence {
+    pub fn nodes_are_equiv(&mut self, fraig: &PhasedStrash, old: Var, new: Var) -> Equivalence {
         assert_ne!(old, new, "equivalence check of a node with itself");
         self.calls_since_recycle += 1;
         let needs_recycle = match &self.solver {

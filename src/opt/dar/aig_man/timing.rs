@@ -1,6 +1,6 @@
 //! Incremental level maintenance of ABC's aigTiming.c.
 
-use super::{ObjId, ObjKind, StrashAig};
+use super::{AigMan, ObjId, ObjKind};
 
 /// Reverse levels counted from the COs (`vLevelR`) and the level budget (`nLevelMax`).
 #[derive(Debug)]
@@ -34,7 +34,7 @@ fn push_bucket(buckets: &mut Vec<Vec<ObjId>>, level: usize, id: ObjId) {
     buckets[level].push(id);
 }
 
-impl StrashAig {
+impl AigMan {
     fn reverse_levels_mut(&mut self) -> &mut ReverseLevels {
         self.reverse_levels
             .as_mut()

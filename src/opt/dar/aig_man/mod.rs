@@ -16,7 +16,7 @@ use rustc_hash::FxHashMap;
 use fanout::Fanouts;
 use timing::ReverseLevels;
 
-/// Index of an object in a [`StrashAig`].
+/// Index of an object in a [`AigMan`].
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) struct ObjId(u32);
 
@@ -113,7 +113,7 @@ impl Obj {
 
 /// Mutable AIG with structural hashing, optional fanout lists and optional reverse levels.
 #[derive(Debug)]
-pub(crate) struct StrashAig {
+pub(crate) struct AigMan {
     objs: Vec<Option<Obj>>,
     cis: Vec<ObjId>,
     cos: Vec<ObjId>,
@@ -129,12 +129,12 @@ pub(crate) struct StrashAig {
     num_bufs: usize,
 }
 
-impl StrashAig {
+impl AigMan {
     /// Port of Aig_ManStart (aigMan.c).
-    pub(crate) fn new() -> StrashAig {
+    pub(crate) fn new() -> AigMan {
         let mut const1 = Obj::new(ObjKind::Const1);
         const1.phase = true;
-        StrashAig {
+        AigMan {
             objs: vec![Some(const1)],
             cis: Vec::new(),
             cos: Vec::new(),

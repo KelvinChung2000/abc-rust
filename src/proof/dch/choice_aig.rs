@@ -1,6 +1,7 @@
 //! Conversion of dch's choice network into the [`ChoiceAig`] handed to `&if` (giaAig.c).
 
 use crate::aig::choice::ChoiceAig;
+use crate::aig::dup::copy_lit;
 use crate::aig::{Aig, Lit, Var};
 
 use super::DchError;
@@ -32,13 +33,6 @@ struct FromAigChoices<'a> {
     copy: Vec<Option<Lit>>,
 }
 
-impl FromAigChoices<'_> {
-    fn map(&self, lit: Lit) -> Lit {
-        let base = self.copy[lit.var().index()].expect("fanin copied before its fanout");
-        if lit.is_complemented() { !base } else { base }
-    }
-}
-
 impl Dfs for FromAigChoices<'_> {
     fn enter(&mut self, var: Var) -> bool {
         self.copy[var.index()].is_none()
@@ -55,7 +49,7 @@ impl Dfs for FromAigChoices<'_> {
 
     fn exit(&mut self, var: Var) {
         let (f0, f1) = self.source.aig.fanins(var).expect("only ANDs are expanded");
-        let (a, b) = (self.map(f0), self.map(f1));
+        let (a, b) = (copy_lit(&self.copy, f0), copy_lit(&self.copy, f1));
         assert_ne!(a.var(), b.var(), "AND {var:?} has both fanins on one var");
         // Gia_ManAppendAnd stores the smaller literal as fanin0.
         let new = if a < b {
@@ -97,7 +91,7 @@ pub(crate) fn from_aig_choices(source: &ChoiceNetwork) -> Result<ChoiceAig, DchE
         run_dfs(&mut state, co.var());
     }
     for &co in source.aig.cos() {
-        let driver = state.map(co);
+        let driver = copy_lit(&state.copy, co);
         state.target.add_co(driver);
     }
     let mut next_choice = state.next_choice;

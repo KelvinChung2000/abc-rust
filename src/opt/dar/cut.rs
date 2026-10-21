@@ -4,7 +4,7 @@
 //! node's cut set is cleared only when that node is visited by the rewriting loop or on restart,
 //! so sets of other nodes may be stale.
 
-use super::strash::{ObjId, Signal, StrashAig};
+use super::aig_man::{AigMan, ObjId, Signal};
 
 /// `nCutsMax` of Dar_ManDefaultRwrParams.
 pub(crate) const CUTS_MAX: usize = 8;
@@ -80,7 +80,7 @@ impl CutManager {
     }
 
     /// Port of Dar_ObjPrepareCuts (darCut.c).
-    fn prepare(&mut self, aig: &StrashAig, id: ObjId) {
+    fn prepare(&mut self, aig: &AigMan, id: ObjId) {
         if self.sets.len() <= id.index() {
             self.sets.resize_with(id.index() + 1, || None);
         }
@@ -104,14 +104,14 @@ impl CutManager {
     }
 
     /// Port of Dar_ManCutsRestart (darCut.c).
-    pub(crate) fn restart(&mut self, aig: &StrashAig) {
+    pub(crate) fn restart(&mut self, aig: &AigMan) {
         self.sets.clear();
         self.num_cut_nodes = 0;
         self.prepare(aig, ObjId::CONST1);
     }
 
     /// Port of Dar_ObjComputeCuts (darCut.c) with `fSkipTtMin = 0`.
-    fn compute(&mut self, aig: &StrashAig, id: ObjId) {
+    fn compute(&mut self, aig: &AigMan, id: ObjId) {
         assert!(aig.is_node(id));
         let fanin0 = aig.obj_real(aig.child0(id));
         let fanin1 = aig.obj_real(aig.child1(id));
@@ -161,7 +161,7 @@ impl CutManager {
     }
 
     /// Port of Dar_ObjComputeCuts_rec (darCut.c).
-    pub(crate) fn compute_rec(&mut self, aig: &StrashAig, id: ObjId) {
+    pub(crate) fn compute_rec(&mut self, aig: &AigMan, id: ObjId) {
         if self.cuts(id).is_some() {
             return;
         }
@@ -185,7 +185,7 @@ impl CutManager {
 }
 
 /// Port of Dar_CutFindValue (darCut.c).
-fn find_value(aig: &StrashAig, cut: &Cut) -> u16 {
+fn find_value(aig: &AigMan, cut: &Cut) -> u16 {
     assert!(cut.used);
     let mut value = 0u32;
     let mut ones = 0u16;

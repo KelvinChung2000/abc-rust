@@ -3,13 +3,13 @@
 
 use std::cmp::Ordering;
 
-use super::strash::{ObjId, Signal, StrashAig};
+use super::aig_man::{AigMan, ObjId, Signal};
 
 /// Supergate size above which Dar_BalanceCone_rec stops expanding.
 const SUPER_SIZE_LIMIT: usize = 10_000;
 
 /// Port of Dar_BalanceCone_rec (darBalance.c).
-fn cone_rec(old: &StrashAig, root: ObjId, obj: Signal, sup: &mut Vec<Signal>) {
+fn cone_rec(old: &AigMan, root: ObjId, obj: Signal, sup: &mut Vec<Signal>) {
     if obj.id() != root
         && (obj.is_complemented()
             || !old.is_node(obj.id())
@@ -47,7 +47,7 @@ fn uniqify(sup: &mut Vec<Signal>) {
 }
 
 /// Port of Dar_BalanceCone (darBalance.c).
-fn cone(old: &StrashAig, root: ObjId) -> Vec<Signal> {
+fn cone(old: &AigMan, root: ObjId) -> Vec<Signal> {
     assert!(old.is_node(root));
     let mut sup = Vec::new();
     cone_rec(old, root, Signal::new(root, false), &mut sup);
@@ -56,7 +56,7 @@ fn cone(old: &StrashAig, root: ObjId) -> Vec<Signal> {
 }
 
 /// Port of Dar_BalanceFindLeft (darBalance.c).
-fn find_left(new: &StrashAig, sup: &[Signal]) -> usize {
+fn find_left(new: &AigMan, sup: &[Signal]) -> usize {
     if sup.len() < 3 {
         return 0;
     }
@@ -69,7 +69,7 @@ fn find_left(new: &StrashAig, sup: &[Signal]) -> usize {
 }
 
 /// Port of Dar_BalancePermute (darBalance.c) for AND supergates.
-fn permute(new: &StrashAig, sup: &mut [Signal], left_bound: usize) {
+fn permute(new: &AigMan, sup: &mut [Signal], left_bound: usize) {
     let right_bound = sup.len() - 2;
     assert!(left_bound <= right_bound);
     if left_bound == right_bound {
@@ -99,14 +99,14 @@ fn permute(new: &StrashAig, sup: &mut [Signal], left_bound: usize) {
 }
 
 /// Port of Aig_NodeCompareLevelsDecrease (darBalance.c): level, then id, both decreasing.
-fn compare_levels_decrease(new: &StrashAig, a: Signal, b: Signal) -> Ordering {
+fn compare_levels_decrease(new: &AigMan, a: Signal, b: Signal) -> Ordering {
     new.level(b.id())
         .cmp(&new.level(a.id()))
         .then(b.id().cmp(&a.id()))
 }
 
 /// Port of Dar_BalancePushUniqueOrderByLevel (darBalance.c) for AND supergates.
-fn push_unique_order_by_level(new: &StrashAig, sup: &mut Vec<Signal>, obj: Signal) {
+fn push_unique_order_by_level(new: &AigMan, sup: &mut Vec<Signal>, obj: Signal) {
     if sup.contains(&obj) {
         return;
     }
@@ -120,7 +120,7 @@ fn push_unique_order_by_level(new: &StrashAig, sup: &mut Vec<Signal>, obj: Signa
 }
 
 /// Port of Dar_BalanceBuildSuper (darBalance.c) for AND supergates.
-fn build_super(new: &mut StrashAig, mut sup: Vec<Signal>, update_level: bool) -> Signal {
+fn build_super(new: &mut AigMan, mut sup: Vec<Signal>, update_level: bool) -> Signal {
     assert!(sup.len() > 1);
     sup.sort_by(|&a, &b| compare_levels_decrease(new, a, b));
     while sup.len() > 1 {
@@ -140,8 +140,8 @@ fn build_super(new: &mut StrashAig, mut sup: Vec<Signal>, update_level: bool) ->
 
 /// Port of Dar_Balance_rec (darBalance.c) without the time limit.
 fn balance_rec(
-    old: &StrashAig,
-    new: &mut StrashAig,
+    old: &AigMan,
+    new: &mut AigMan,
     copy: &mut [Option<Signal>],
     id: ObjId,
     update_level: bool,
@@ -170,8 +170,8 @@ fn balance_rec(
 }
 
 /// Port of Dar_ManBalance (darBalance.c) without a timing manager and barrier buffers.
-pub(crate) fn balance(old: &StrashAig, update_level: bool) -> StrashAig {
-    let mut new = StrashAig::new();
+pub(crate) fn balance(old: &AigMan, update_level: bool) -> AigMan {
+    let mut new = AigMan::new();
     let mut copy: Vec<Option<Signal>> = vec![None; old.num_ids()];
     copy[ObjId::CONST1.index()] = Some(Signal::CONST1);
     for &ci in old.cis() {

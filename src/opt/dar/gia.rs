@@ -1,8 +1,8 @@
-//! Conversions between the crate's [`Aig`] (ABC's `Gia_Man_t`) and [`StrashAig`] (ABC's
+//! Conversions between the crate's [`Aig`] (ABC's `Gia_Man_t`) and [`AigMan`] (ABC's
 //! `Aig_Man_t`) from giaAig.c, and the choice miter of giaDup.c.
 
 use super::DarError;
-use super::strash::{ObjId, Signal, StrashAig};
+use super::aig_man::{AigMan, ObjId, Signal};
 use crate::aig::dup::copy_lit;
 use crate::aig::strash::Strash;
 use crate::aig::{Aig, Lit, Node, Var};
@@ -14,15 +14,15 @@ fn signal_of(copy: &[Option<Signal>], lit: Lit) -> Signal {
 }
 
 /// Port of Gia_ManToAig_rec (giaAig.c) without choices.
-fn to_strash_rec(aig: &Aig, strash: &mut StrashAig, copy: &mut [Option<Signal>], var: Var) {
+fn to_aig_man_rec(aig: &Aig, man: &mut AigMan, copy: &mut [Option<Signal>], var: Var) {
     if copy[var.index()].is_some() {
         return;
     }
     match aig.node(var) {
         Node::And { fanin0, fanin1 } => {
-            to_strash_rec(aig, strash, copy, fanin0.var());
-            to_strash_rec(aig, strash, copy, fanin1.var());
-            let and = strash.and(signal_of(copy, fanin0), signal_of(copy, fanin1));
+            to_aig_man_rec(aig, man, copy, fanin0.var());
+            to_aig_man_rec(aig, man, copy, fanin1.var());
+            let and = man.and(signal_of(copy, fanin0), signal_of(copy, fanin1));
             copy[var.index()] = Some(and);
         }
         node => panic!("{var:?} ({node:?}) has no copy"),
@@ -31,7 +31,7 @@ fn to_strash_rec(aig: &Aig, strash: &mut StrashAig, copy: &mut [Option<Signal>],
 
 /// Port of Gia_ManToAig (giaAig.c) with `fChoices = 0`. `ci_levels` plays the role of
 /// `p->vLevels` restricted to the CIs.
-pub(crate) fn to_strash(aig: &Aig, ci_levels: Option<&[u32]>) -> Result<StrashAig, DarError> {
+pub(crate) fn to_aig_man(aig: &Aig, ci_levels: Option<&[u32]>) -> Result<AigMan, DarError> {
     if let Some(levels) = ci_levels
         && levels.len() != aig.cis().len()
     {
@@ -40,25 +40,25 @@ pub(crate) fn to_strash(aig: &Aig, ci_levels: Option<&[u32]>) -> Result<StrashAi
             actual: levels.len(),
         });
     }
-    let mut strash = StrashAig::new();
+    let mut man = AigMan::new();
     let mut copy: Vec<Option<Signal>> = vec![None; aig.num_vars()];
     copy[Var::CONST.index()] = Some(Signal::CONST0);
     let mut new_cis = Vec::with_capacity(aig.cis().len());
     for &ci in aig.cis() {
-        let new_ci = strash.create_ci();
+        let new_ci = man.create_ci();
         copy[ci.index()] = Some(Signal::new(new_ci, false));
         new_cis.push(new_ci);
     }
     if let Some(levels) = ci_levels {
         for (&new_ci, &level) in new_cis.iter().zip(levels) {
-            strash.set_level(new_ci, level);
+            man.set_level(new_ci, level);
         }
     }
     for &co in aig.cos() {
-        to_strash_rec(aig, &mut strash, &mut copy, co.var());
-        strash.create_co(signal_of(&copy, co));
+        to_aig_man_rec(aig, &mut man, &mut copy, co.var());
+        man.create_co(signal_of(&copy, co));
     }
-    Ok(strash)
+    Ok(man)
 }
 
 /// `Gia_ObjChild0Copy` / `Gia_ObjChild1Copy` of giaAig.c.
@@ -73,31 +73,31 @@ fn lit_of(copy: &[Option<Lit>], signal: Signal) -> Lit {
 }
 
 /// Port of Gia_ManFromAig_rec (giaAig.c) without choices.
-fn from_strash_rec(strash: &StrashAig, aig: &mut Aig, copy: &mut [Option<Lit>], id: ObjId) {
+fn from_aig_man_rec(man: &AigMan, aig: &mut Aig, copy: &mut [Option<Lit>], id: ObjId) {
     if copy[id.index()].is_some() {
         return;
     }
-    assert!(strash.is_node(id), "{id:?} is not an AND node");
-    from_strash_rec(strash, aig, copy, strash.fanin0(id));
-    from_strash_rec(strash, aig, copy, strash.fanin1(id));
-    let lit0 = lit_of(copy, strash.child0(id));
-    let lit1 = lit_of(copy, strash.child1(id));
+    assert!(man.is_node(id), "{id:?} is not an AND node");
+    from_aig_man_rec(man, aig, copy, man.fanin0(id));
+    from_aig_man_rec(man, aig, copy, man.fanin1(id));
+    let lit0 = lit_of(copy, man.child0(id));
+    let lit1 = lit_of(copy, man.child1(id));
     copy[id.index()] = Some(aig.append_and(lit0, lit1));
 }
 
 /// Port of Gia_ManFromAig (giaAig.c) without choices.
-pub(crate) fn from_strash(strash: &StrashAig) -> Aig {
+pub(crate) fn from_aig_man(man: &AigMan) -> Aig {
     let mut aig = Aig::new();
-    let mut copy: Vec<Option<Lit>> = vec![None; strash.num_ids()];
+    let mut copy: Vec<Option<Lit>> = vec![None; man.num_ids()];
     copy[ObjId::CONST1.index()] = Some(Lit::TRUE);
-    for &ci in strash.cis() {
+    for &ci in man.cis() {
         copy[ci.index()] = Some(aig.add_ci());
     }
-    for &co in strash.cos() {
-        from_strash_rec(strash, &mut aig, &mut copy, strash.fanin0(co));
+    for &co in man.cos() {
+        from_aig_man_rec(man, &mut aig, &mut copy, man.fanin0(co));
     }
-    for &co in strash.cos() {
-        let driver = lit_of(&copy, strash.child0(co));
+    for &co in man.cos() {
+        let driver = lit_of(&copy, man.child0(co));
         aig.add_co(driver);
     }
     aig

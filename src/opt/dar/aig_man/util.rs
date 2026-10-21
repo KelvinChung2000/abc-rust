@@ -1,9 +1,9 @@
 //! Traversals of ABC's aigDfs.c, aigDup.c, aigMan.c, aigTruth.c, aigWin.c and aigCheck.c.
 
-use super::{ObjId, ObjKind, Signal, StrashAig, remove_last_occurrence};
+use super::{AigMan, ObjId, ObjKind, Signal, remove_last_occurrence};
 use crate::truth::{KIT_ELEMENTARY, kit_word_count};
 
-impl StrashAig {
+impl AigMan {
     /// Port of Aig_ManCleanup (aigMan.c). Returns the number of removed nodes.
     pub(crate) fn cleanup(&mut self) -> usize {
         let before = self.num_nodes();
@@ -18,7 +18,7 @@ impl StrashAig {
     }
 
     /// Port of Aig_ManDupDfs_rec (aigDup.c) without choices.
-    fn dup_dfs_rec(&self, new: &mut StrashAig, copy: &mut [Option<Signal>], id: ObjId) -> Signal {
+    fn dup_dfs_rec(&self, new: &mut AigMan, copy: &mut [Option<Signal>], id: ObjId) -> Signal {
         if let Some(signal) = copy[id.index()] {
             return signal;
         }
@@ -52,8 +52,8 @@ impl StrashAig {
     }
 
     /// Port of Aig_ManDupDfs (aigDup.c) for AIGs without choices or timing.
-    pub(crate) fn dup_dfs(&self) -> StrashAig {
-        let mut new = StrashAig::new();
+    pub(crate) fn dup_dfs(&self) -> AigMan {
+        let mut new = AigMan::new();
         let mut copy: Vec<Option<Signal>> = vec![None; self.num_ids()];
         copy[ObjId::CONST1.index()] = Some(Signal::CONST1);
         for index in 0..self.num_ids() {
@@ -145,7 +145,7 @@ impl StrashAig {
     }
 
     /// Port of Aig_ManCutTruth (aigTruth.c): truth table of `root` over `leaves`, with `nodes`
-    /// from [`StrashAig::collect_cut`].
+    /// from [`AigMan::collect_cut`].
     pub(crate) fn cut_truth(&self, root: ObjId, leaves: &[ObjId], nodes: &[ObjId]) -> Vec<u32> {
         assert!(nodes.is_empty() || nodes.last() == Some(&root));
         let num_words = kit_word_count(leaves.len());

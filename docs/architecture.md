@@ -28,7 +28,7 @@ abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference 
 | Module | Entry points | ABC command | ABC sources |
 |---|---|---|---|
 | `opt::dar` | `dc2`, `dch_snapshots`, `choice_miter` | `&dc2`, the synthesis part of `&dch` | darCore.c, darScript.c, darBalance.c, darRefact.c, darCut.c, darLib.c, darPrec.c, aig*.c, giaAig.c |
-| `opt::dar::strash` | `StrashAig`, ABC's mutable `Aig_Man_t` with fanouts, levels and MFFCs; only dar and dch use it | aigMan.c, aigObj.c, aigTable.c, aigFanout.c, aigMffc.c, aigTiming.c, aigUtil.c |
+| `opt::dar::aig_man` | `AigMan`, ABC's mutable `Aig_Man_t` with fanouts, levels and MFFCs, for `&dc2` and the `&dch` snapshots | aigMan.c, aigObj.c, aigTable.c, aigFanout.c, aigMffc.c, aigTiming.c, aigUtil.c |
 | `proof::dch` | `compute_equivalences`, `compute_choices` | `&dch` | dchCore.c, dchMan.c, dchClass.c, dchSim.c, dchSimSat.c, dchSat.c, dchSweep.c, dchCnf.c, dchChoice.c |
 | `proof::csat` | `cbs`, `tas` circuit SAT | used by `&scorr` | giaCSat.c, giaCTas.c |
 | `opt::sweep` | `sweep` | `&sweep` | giaSweep.c |

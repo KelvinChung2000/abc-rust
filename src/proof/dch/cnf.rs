@@ -6,7 +6,7 @@
 use crate::aig::{Lit, Var};
 use crate::sat::{SatLit, SatSolver, SatVar};
 
-use super::strash::StrashAig;
+use super::phased_strash::PhasedStrash;
 
 /// SAT var of each fraig var, cleared when the solver is recycled (`pSatVars`).
 #[derive(Clone, Debug, Default)]
@@ -37,7 +37,7 @@ impl SatVarMap {
 }
 
 /// `toLitCond(SatNum(var), negated)` followed by the polarity flip.
-pub(crate) fn sat_lit(fraig: &StrashAig, map: &SatVarMap, var: Var, negated: bool) -> SatLit {
+pub(crate) fn sat_lit(fraig: &PhasedStrash, map: &SatVarMap, var: Var, negated: bool) -> SatLit {
     SatLit::new(map.expect(var), negated ^ fraig.phase(var))
 }
 
@@ -49,7 +49,7 @@ fn add_clause<S: SatSolver>(solver: &mut S, lits: &[SatLit]) {
 }
 
 /// Port of Dch_AddClausesMux (dchCnf.c).
-fn add_clauses_mux<S: SatSolver>(solver: &mut S, fraig: &StrashAig, map: &SatVarMap, node: Var) {
+fn add_clauses_mux<S: SatSolver>(solver: &mut S, fraig: &PhasedStrash, map: &SatVarMap, node: Var) {
     let (control, then_lit, else_lit) = fraig.recognize_mux(node);
     let (i, t, e) = (control.var(), then_lit.var(), else_lit.var());
     let (comp_t, comp_e) = (then_lit.is_complemented(), else_lit.is_complemented());
@@ -73,7 +73,7 @@ fn add_clauses_mux<S: SatSolver>(solver: &mut S, fraig: &StrashAig, map: &SatVar
 /// Port of Dch_AddClausesSuper (dchCnf.c).
 fn add_clauses_super<S: SatSolver>(
     solver: &mut S,
-    fraig: &StrashAig,
+    fraig: &PhasedStrash,
     map: &SatVarMap,
     node: Var,
     leaves: &[Lit],
@@ -95,7 +95,7 @@ fn add_clauses_super<S: SatSolver>(
 
 /// Port of Dch_CollectSuper (dchCnf.c) with `fUseMuxes = 1`: leaves of the multi-input AND
 /// rooted at `root`, cut at complemented edges, CIs, multi-fanout nodes and MUXes.
-fn collect_super(fraig: &StrashAig, root: Var) -> Vec<Lit> {
+fn collect_super(fraig: &PhasedStrash, root: Var) -> Vec<Lit> {
     let mut leaves: Vec<Lit> = Vec::new();
     let (f0, f1) = fraig.fanins(root).expect("supergate root is an AND");
     // Pending literals, last pushed is visited first, so fanin0 is pushed last.
@@ -124,7 +124,7 @@ fn collect_super(fraig: &StrashAig, root: Var) -> Vec<Lit> {
 /// Port of Dch_ObjAddToFrontier (dchCnf.c).
 fn add_to_frontier<S: SatSolver>(
     solver: &mut S,
-    fraig: &StrashAig,
+    fraig: &PhasedStrash,
     map: &mut SatVarMap,
     var: Var,
     frontier: &mut Vec<Var>,
@@ -141,7 +141,7 @@ fn add_to_frontier<S: SatSolver>(
 /// Port of Dch_CnfNodeAddToSolver (dchCnf.c).
 pub(crate) fn add_node_to_solver<S: SatSolver>(
     solver: &mut S,
-    fraig: &StrashAig,
+    fraig: &PhasedStrash,
     map: &mut SatVarMap,
     root: Var,
 ) {

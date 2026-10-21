@@ -1,8 +1,8 @@
 //! Maximum fanout-free cone computations of ABC's aigMffc.c (power estimation off).
 
-use super::{ObjId, ObjKind, StrashAig};
+use super::{AigMan, ObjId, ObjKind};
 
-impl StrashAig {
+impl AigMan {
     /// Whether the recursion continues into `fanin` whose reference count just hit zero.
     fn mffc_descends(&self, fanin: ObjId, level_min: u32) -> bool {
         level_min == 0 || self.level(fanin) > level_min

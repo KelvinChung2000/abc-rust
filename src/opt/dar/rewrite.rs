@@ -3,9 +3,9 @@
 
 use rustc_hash::FxHashMap;
 
+use super::aig_man::{AigMan, ObjId, Signal};
 use super::cut::{Cut, CutManager, trivial_cut_function};
 use super::library::{LibId, Library, library};
-use super::strash::{ObjId, Signal, StrashAig};
 
 /// `ABC_INFINITY`.
 const INFINITY_LEVEL: i32 = 1_000_000_000;
@@ -90,7 +90,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Port of Dar_LibCutMatch (darLib.c). Assigns the leaves to the library inputs.
-    fn cut_match(&mut self, aig: &StrashAig, cut: &Cut) -> bool {
+    fn cut_match(&mut self, aig: &AigMan, cut: &Cut) -> bool {
         assert_eq!(cut.num_leaves, 4);
         let truth = usize::from(cut.truth);
         let phase = self.lib.npn.phases[truth];
@@ -112,7 +112,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Port of Dar_LibCutMarkMffc (darLib.c).
-    fn mark_mffc(&self, aig: &mut StrashAig, root: ObjId) -> i32 {
+    fn mark_mffc(&self, aig: &mut AigMan, root: ObjId) -> i32 {
         for i in 0..4 {
             aig.inc_refs(self.leaf_func(i).id());
         }
@@ -124,7 +124,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Port of Dar_LibEvalAssignNums (darLib.c).
-    fn assign_nums(&mut self, aig: &StrashAig, class: usize, root: ObjId) {
+    fn assign_nums(&mut self, aig: &AigMan, class: usize, root: ObjId) {
         let lib = self.lib;
         for (i, &obj) in lib.classes[class].nodes.iter().enumerate() {
             let num = 4 + i as u32;
@@ -184,7 +184,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Port of Dar_LibEval (darLib.c) without power estimation.
-    fn eval(&mut self, aig: &mut StrashAig, root: ObjId, cut: &Cut, required: i32) {
+    fn eval(&mut self, aig: &mut AigMan, root: ObjId, cut: &Cut, required: i32) {
         if cut.num_leaves != 4 || !self.cut_match(aig, cut) {
             return;
         }
@@ -218,7 +218,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Port of Dar_LibBuildBest (darLib.c): a memoized DFS from the best output, fanin0 first.
-    fn build_best(&self, aig: &mut StrashAig) -> Signal {
+    fn build_best(&self, aig: &mut AigMan) -> Signal {
         let best = self.best.expect("no rewriting candidate");
         let mut built: FxHashMap<usize, Signal> = FxHashMap::default();
         self.build_best_rec(aig, best.output, &best.leaves, &mut built)
@@ -227,7 +227,7 @@ impl<'a> Rewriter<'a> {
     /// Port of Dar_LibBuildBest_rec (darLib.c).
     fn build_best_rec(
         &self,
-        aig: &mut StrashAig,
+        aig: &mut AigMan,
         obj: LibId,
         leaves: &[Signal; 4],
         built: &mut FxHashMap<usize, Signal>,
@@ -248,7 +248,7 @@ impl<'a> Rewriter<'a> {
 }
 
 /// Port of Dar_ManRewrite (darCore.c) without power estimation and time limit.
-pub(crate) fn rewrite(aig: &mut StrashAig, params: RewriteParams) {
+pub(crate) fn rewrite(aig: &mut AigMan, params: RewriteParams) {
     let min_saved = if params.use_zeros { 0 } else { 1 };
     let mut rw = Rewriter::new(library(), params);
     aig.cleanup();

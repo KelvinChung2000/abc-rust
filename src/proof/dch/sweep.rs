@@ -5,9 +5,9 @@ use crate::aig::{Aig, Lit, Node, Var};
 use crate::sat::SatSolver;
 
 use super::DchParams;
-use super::classes::EquivClasses;
+use super::classes::CandidateClasses;
+use super::phased_strash::PhasedStrash;
 use super::sat::{Equivalence, SatSession};
-use super::strash::StrashAig;
 use super::traverse::TravIds;
 
 /// State of one sweep (`Dch_Man_t` minus statistics), consumed by [`Sweeper::run`].
@@ -17,9 +17,9 @@ pub(crate) struct Sweeper<'a, S, F> {
     /// AND fanouts of every var (`Aig_ManFanoutStart`); CO fanouts never matter here.
     pub(super) fanouts: Vec<Vec<Var>>,
     pub(super) simulate_tfo: bool,
-    pub(super) classes: EquivClasses,
+    pub(super) classes: CandidateClasses,
     /// AIG of proved-distinct nodes (`pAigFraig`).
-    pub(super) fraig: StrashAig,
+    pub(super) fraig: PhasedStrash,
     /// Fraig literal of each var (`pData`); `None` once a check on the var timed out.
     pub(super) fraig_of: Vec<Option<Lit>>,
     /// Representative at the time of proof (`pReprsProved`).
@@ -38,7 +38,7 @@ impl<'a, S: SatSolver, F: FnMut() -> S> Sweeper<'a, S, F> {
     pub fn new(
         aig: &'a Aig,
         phases: &'a [bool],
-        classes: EquivClasses,
+        classes: CandidateClasses,
         random: Random,
         params: &DchParams,
         new_solver: F,
@@ -58,7 +58,7 @@ impl<'a, S: SatSolver, F: FnMut() -> S> Sweeper<'a, S, F> {
             fanouts,
             simulate_tfo: params.simulate_tfo,
             classes,
-            fraig: StrashAig::new(),
+            fraig: PhasedStrash::new(),
             fraig_of: vec![None; num_vars],
             proved: vec![None; num_vars],
             sat: SatSession::new(params, new_solver),

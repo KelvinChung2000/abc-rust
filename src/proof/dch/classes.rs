@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use crate::aig::Var;
 
 #[derive(Clone, Debug)]
-pub(crate) struct EquivClasses {
+pub(crate) struct CandidateClasses {
     /// Candidate representative per var (`Aig_ObjRepr`); `Var::CONST` marks a constant candidate.
     repr: Vec<Option<Var>>,
     /// Class members by representative var (`pId2Class`), representative first.
@@ -18,7 +18,7 @@ pub(crate) struct EquivClasses {
     num_const_candidates: usize,
 }
 
-impl EquivClasses {
+impl CandidateClasses {
     /// Port of Dch_ClassesPrepare (dchClass.c) with `fLatchCorr = 0`, `nMaxLevs = 0`, including
     /// its closing Dch_ClassesRefine.
     ///
@@ -30,8 +30,8 @@ impl EquivClasses {
         candidates: impl Iterator<Item = Var>,
         is_const: impl Fn(Var) -> bool,
         signature: impl Fn(Var) -> K,
-    ) -> EquivClasses {
-        let mut classes = EquivClasses {
+    ) -> CandidateClasses {
+        let mut classes = CandidateClasses {
             repr: vec![None; num_vars],
             classes: vec![None; num_vars],
             num_const_candidates: 0,

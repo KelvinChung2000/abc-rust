@@ -1,6 +1,6 @@
 //! AIG refactoring by ISOP factoring of reconvergence-driven cuts, ABC's darRefact.c.
 
-use super::strash::{ObjId, Signal, StrashAig};
+use super::aig_man::{AigMan, ObjId, Signal};
 use crate::truth::factor::{Dag, FactoredForm, sop_factor};
 use crate::truth::isop::isop;
 
@@ -39,7 +39,7 @@ struct Best {
 /// Port of Dar_RefactTryGraph (darRefact.c). Returns the number of added nodes and the root
 /// level, or `None` for `-1`.
 fn try_graph(
-    aig: &StrashAig,
+    aig: &AigMan,
     root: ObjId,
     cut: &[ObjId],
     form: &FactoredForm,
@@ -100,7 +100,7 @@ fn try_graph(
 }
 
 /// Port of Dar_RefactBuildGraph (darRefact.c).
-fn build_graph(aig: &mut StrashAig, cut: &[ObjId], form: &FactoredForm) -> Signal {
+fn build_graph(aig: &mut AigMan, cut: &[ObjId], form: &FactoredForm) -> Signal {
     let dag: &Dag = match form {
         FactoredForm::Const(value) => {
             return if *value {
@@ -162,7 +162,7 @@ fn consider(
 
 /// Port of Dar_ManRefactorTryCuts (darRefact.c) for the single cut of the default path.
 fn try_cuts(
-    aig: &mut StrashAig,
+    aig: &mut AigMan,
     obj: ObjId,
     cut: &[ObjId],
     saved: i32,
@@ -207,7 +207,7 @@ fn try_cuts(
 }
 
 /// Port of Dar_ManRefactor (darRefact.c) without the time limit.
-pub(crate) fn refactor(aig: &mut StrashAig, params: RefactorParams) {
+pub(crate) fn refactor(aig: &mut AigMan, params: RefactorParams) {
     aig.cleanup();
     aig.fanout_start();
     if params.update_level {

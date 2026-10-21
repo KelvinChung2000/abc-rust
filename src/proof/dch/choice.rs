@@ -1,16 +1,17 @@
 //! Construction of the choice AIG from proved representatives (dchChoice.c) and its DFS
 //! reordering (aigDup.c).
 
+use crate::aig::dup::copy_lit;
 use crate::aig::equiv::Representatives;
 use crate::aig::{Aig, Lit, Node, Var};
 
-use super::strash::StrashAig;
+use super::phased_strash::PhasedStrash;
 use super::traverse::{Dfs, TravIds, run_dfs};
 
 /// Strashed AIG with choice chains (`pEquivs`): `equiv[v]` is the next member after `v`.
 #[derive(Clone, Debug)]
 pub(crate) struct ChoiceNetwork {
-    pub aig: StrashAig,
+    pub aig: PhasedStrash,
     pub equiv: Vec<Option<Var>>,
 }
 
@@ -20,13 +21,9 @@ impl ChoiceNetwork {
     }
 }
 
-fn not_cond(lit: Lit, complement: bool) -> Lit {
-    if complement { !lit } else { lit }
-}
-
 /// Dch_DeriveChoiceAigInt state: the new AIG with its representatives (`pReprs`) and chains.
 struct Derivation {
-    aig: StrashAig,
+    aig: PhasedStrash,
     repr: Vec<Option<Var>>,
     equiv: Vec<Option<Var>>,
     trav: TravIds,
@@ -135,7 +132,7 @@ fn derive_choice_network(
     skip_redundant_support: bool,
 ) -> ChoiceNetwork {
     let mut d = Derivation {
-        aig: StrashAig::new(),
+        aig: PhasedStrash::new(),
         repr: Vec::new(),
         equiv: Vec::new(),
         trav: TravIds::new(0),
@@ -147,23 +144,19 @@ fn derive_choice_network(
         copy[ci.index()] = Some(d.aig.add_ci());
     }
     d.grow();
-    let map = |copy: &[Option<Lit>], lit: Lit| {
-        let base = copy[lit.var().index()].expect("fanin copied before its fanout");
-        not_cond(base, lit.is_complemented())
-    };
     for var in total.and_vars() {
         let repr = reprs.lit(var);
         if let Some(repr) = repr
             && (repr.var() == Var::CONST || total.is_ci(repr.var()))
         {
-            copy[var.index()] = Some(map(&copy, repr));
+            copy[var.index()] = Some(copy_lit(&copy, repr));
             continue;
         }
         let Node::And { fanin0, fanin1 } = total.node(var) else {
             unreachable!("and_vars yields ANDs")
         };
-        let a = d.get_repr(map(&copy, fanin0));
-        let b = d.get_repr(map(&copy, fanin1));
+        let a = d.get_repr(copy_lit(&copy, fanin0));
+        let b = d.get_repr(copy_lit(&copy, fanin1));
         let mut new = d.aig.and(a, b);
         d.grow();
         loop {
@@ -202,7 +195,7 @@ fn derive_choice_network(
         d.equiv[tail.index()] = Some(obj_new);
     }
     for &co in total.cos() {
-        let driver = d.get_repr(map(&copy, co));
+        let driver = d.get_repr(copy_lit(&copy, co));
         d.aig.add_co(driver);
     }
     ChoiceNetwork {
@@ -215,16 +208,9 @@ fn derive_choice_network(
 /// fanin1, and strashes on exit.
 struct DupDfs<'a> {
     source: &'a ChoiceNetwork,
-    target: StrashAig,
+    target: PhasedStrash,
     equiv: Vec<Option<Var>>,
     copy: Vec<Option<Lit>>,
-}
-
-impl DupDfs<'_> {
-    fn map(&self, lit: Lit) -> Lit {
-        let base = self.copy[lit.var().index()].expect("fanin copied before its fanout");
-        not_cond(base, lit.is_complemented())
-    }
 }
 
 impl Dfs for DupDfs<'_> {
@@ -243,7 +229,9 @@ impl Dfs for DupDfs<'_> {
 
     fn exit(&mut self, var: Var) {
         let (f0, f1) = self.source.aig.fanins(var).expect("only ANDs are expanded");
-        let new = self.target.and(self.map(f0), self.map(f1));
+        let new = self
+            .target
+            .and(copy_lit(&self.copy, f0), copy_lit(&self.copy, f1));
         if let Some(next) = self.source.equiv(var) {
             let next_new = self.copy[next.index()]
                 .expect("chain member copied first")
@@ -268,7 +256,7 @@ impl Dfs for DupDfs<'_> {
 pub(crate) fn dup_dfs(source: &ChoiceNetwork) -> ChoiceNetwork {
     let mut state = DupDfs {
         source,
-        target: StrashAig::new(),
+        target: PhasedStrash::new(),
         equiv: Vec::new(),
         copy: vec![None; source.aig.num_vars()],
     };
@@ -278,7 +266,7 @@ pub(crate) fn dup_dfs(source: &ChoiceNetwork) -> ChoiceNetwork {
     }
     for &co in source.aig.cos() {
         run_dfs(&mut state, co.var());
-        let driver = state.map(co);
+        let driver = copy_lit(&state.copy, co);
         state.target.add_co(driver);
     }
     let mut equiv = state.equiv;

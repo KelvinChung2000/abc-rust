@@ -3,7 +3,7 @@
 use crate::aig::random::Random;
 use crate::aig::{Aig, Lit, Node, Var};
 
-use super::classes::EquivClasses;
+use super::classes::CandidateClasses;
 
 /// Simulation words of every var, `words` per var.
 struct Simulation {
@@ -78,7 +78,7 @@ pub(crate) fn create_candidate_classes(
     phases: &[bool],
     words: usize,
     random: &mut Random,
-) -> EquivClasses {
+) -> CandidateClasses {
     let mut simulation = Simulation {
         words,
         data: vec![0; aig.num_vars() * words],
@@ -87,7 +87,7 @@ pub(crate) fn create_candidate_classes(
     let candidates = (1..aig.num_vars())
         .map(Var::from_index)
         .filter(|&var| aig.is_ci(var) || aig.is_and(var));
-    let mut classes = EquivClasses::prepare(
+    let mut classes = CandidateClasses::prepare(
         aig.num_vars(),
         candidates,
         |var| simulation.is_const(var, phases[var.index()]),

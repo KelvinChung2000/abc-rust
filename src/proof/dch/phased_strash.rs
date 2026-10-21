@@ -1,5 +1,7 @@
 //! Structurally hashed AIG under construction: the subset of ABC's `Aig_Man_t` that dch uses for
-//! its intermediate networks (total AIG, fraig AIG, choice AIG).
+//! its intermediate networks (total AIG, fraig AIG, choice AIG). It hashes as
+//! [`Strash`](crate::aig::strash::Strash) does and also keeps each node's phase and reference
+//! count as nodes are created.
 //!
 //! Var 0 is constant false, as in [`Aig`]; ABC's `Aig_Man_t` keeps constant true at id 0. Every
 //! phase-normalised expression (`lit ^ phase(lit)`) is identical under both conventions.
@@ -17,7 +19,7 @@ enum StrashNode {
 
 /// Strashed AIG with reference counts and phases, ids assigned in creation order.
 #[derive(Clone, Debug)]
-pub(crate) struct StrashAig {
+pub(crate) struct PhasedStrash {
     nodes: Vec<StrashNode>,
     /// Value under the all-zero CI assignment (`fPhase`).
     phase: Vec<bool>,
@@ -28,9 +30,9 @@ pub(crate) struct StrashAig {
     cos: Vec<Lit>,
 }
 
-impl StrashAig {
-    pub fn new() -> StrashAig {
-        StrashAig {
+impl PhasedStrash {
+    pub fn new() -> PhasedStrash {
+        PhasedStrash {
             nodes: vec![StrashNode::Const],
             phase: vec![false],
             refs: vec![0],
