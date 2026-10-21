@@ -51,7 +51,7 @@ pub enum SessionError {
     #[error("&dch failed: {0}")]
     Dch(#[from] DchError),
     #[error(
-        "&dch: Gia_ManTestChoices failed ({0}); ABC keeps such choices when the design has a timing manager, and &if cannot map them"
+        "&dch: Gia_ManTestChoices failed ({0}); ABC keeps the input AIG without a timing manager and keeps choices &if cannot map with one. Run the script without &dch"
     )]
     DchUnmappableChoices(#[source] DchError),
     #[error("&dch produced a choice network &if rejects: {0}")]
@@ -297,7 +297,7 @@ impl Session {
             Command::Dch {
                 light_synthesis,
                 params,
-            } => self.run_dch(*light_synthesis, params, out),
+            } => self.run_dch(*light_synthesis, params),
             Command::MapLuts(params) => {
                 let design = self.design()?;
                 let library = self
@@ -386,7 +386,6 @@ impl Session {
         &mut self,
         light_synthesis: bool,
         params: &dch::DchParams,
-        out: &mut dyn Write,
     ) -> Result<(), SessionError> {
         let design = self.design()?;
         let snapshots = dch_snapshots(design.aig(), &DchSnapshotParams { light_synthesis })
@@ -403,20 +402,8 @@ impl Session {
                 self.choices = Some(choices);
                 Ok(())
             }
-            Err(error @ DchError::ChoiceMemberHasFanout { member, fanouts }) => {
-                if design.timing().is_some() {
-                    return Err(SessionError::DchUnmappableChoices(error));
-                }
-                // Without a timing manager ABC prints this and continues with Gia_ManDup of the
-                // input, which Abc_FrameUpdateGia installs.
-                writeln!(
-                    out,
-                    "Gia_ManCheckChoices: Member {} of a choice node has {fanouts} fanouts.",
-                    member.index()
-                )
-                .map_err(SessionError::Output)?;
-                let aig = design.aig().clone();
-                self.update_aig(aig)
+            Err(error @ DchError::ChoiceMemberHasFanout { .. }) => {
+                Err(SessionError::DchUnmappableChoices(error))
             }
             Err(error) => Err(error.into()),
         }

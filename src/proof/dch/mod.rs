@@ -81,8 +81,8 @@ pub enum DchError {
     ConstantFanin { var: Var },
     #[error("AND {var:?} has both fanins on one var; dch needs a structurally reduced AIG")]
     RepeatedFaninVar { var: Var },
-    /// Gia_ManTestChoices failed. ABC then discards the choices and keeps the input AIG, but
-    /// only when the AIG has no timing manager (no boxes); with boxes it keeps the choices.
+    /// Gia_ManTestChoices failed. ABC then keeps the input AIG when there is no timing manager
+    /// and keeps the choices when there is one; the session rejects both.
     #[error("choice member {member:?} has {fanouts} fanouts")]
     ChoiceMemberHasFanout { member: Var, fanouts: u32 },
 }

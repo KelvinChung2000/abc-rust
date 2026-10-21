@@ -93,8 +93,8 @@ the LUT mapping and the choices, as Abc_FrameUpdateGia does; `&if` on choices in
 rebuilt from the chosen structures. A failed sweep is an error where ABC prints a message and keeps
 the AIG. `&dc2` with a timing manager starts the CIs at the levels of `Design::level_with_boxes`
 (Gia_ManLevelWithBoxes), which is an error where ABC falls back to levels without boxes. When
-Gia_ManTestChoices fails, `&dch` keeps the input AIG without choices, as ABC does, if there is no
-timing manager, and is an error otherwise, where ABC keeps choices that `&if` cannot map. `&scorr`
+Gia_ManTestChoices fails, `&dch` is an error, where ABC keeps the input AIG without a timing manager
+and keeps choices that `&if` cannot map with one. `&scorr`
 on a design without flop boxes prints "The network is combinational." and keeps the AIG, mapping and
 choices, as ABC returns before Abc_FrameUpdateGia; with flop boxes and no box AIG it is an error
 where ABC prints and keeps the design. `&mfs` needs a LUT mapping and installs its result with the
