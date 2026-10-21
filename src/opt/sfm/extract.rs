@@ -2,7 +2,7 @@
 
 use crate::aig::{Aig, Lit, Var};
 use crate::design::Design;
-use crate::map::mapping::LutMapping;
+use crate::map::LutMapping;
 use crate::opt::sfm::ntk::{Network, ObjId, ObjSpec};
 use crate::truth::{ELEMENTARY6, cone_truth, min_base, word_count};
 

@@ -54,11 +54,6 @@ impl SeqAig {
         self.aig.cis()[self.num_pis() + i]
     }
 
-    pub fn po(&self, i: usize) -> Lit {
-        assert!(i < self.num_pos(), "PO {i} out of range");
-        self.aig.cos()[i]
-    }
-
     /// Driver of the next-state input of register `i`.
     pub fn ri(&self, i: usize) -> Lit {
         assert!(i < self.num_regs, "RI {i} out of range");

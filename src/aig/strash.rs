@@ -28,10 +28,6 @@ impl Strash {
         self.aig.add_co(driver);
     }
 
-    pub fn aig(&self) -> &Aig {
-        &self.aig
-    }
-
     /// Port of Gia_ManHashAnd (giaHash.c).
     pub fn and(&mut self, lit0: Lit, lit1: Lit) -> Lit {
         if lit0.var() == Var::CONST {
@@ -57,11 +53,6 @@ impl Strash {
         let new = self.aig.append_and(key.0, key.1);
         self.table.insert(key, new);
         new
-    }
-
-    /// Port of Gia_ManHashOr (giaHash.c).
-    pub fn or(&mut self, lit0: Lit, lit1: Lit) -> Lit {
-        !self.and(!lit0, !lit1)
     }
 
     /// Port of Gia_ManHashXor (giaHash.c), the non-`fGiaSimple` three-AND form on regular

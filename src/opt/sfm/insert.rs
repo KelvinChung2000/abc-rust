@@ -3,7 +3,7 @@
 use crate::aig::{Aig, Lit, Var};
 use crate::design::Design;
 use crate::design::dup::update_extra_aig2;
-use crate::map::mapping::{Lut, LutMapping};
+use crate::map::{Lut, LutMapping};
 use crate::opt::sfm::extract::Extraction;
 use crate::opt::sfm::ntk::{BoxGroup, Network, ObjId};
 use crate::truth::ELEMENTARY6;

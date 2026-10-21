@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::aig::Var;
 use crate::design::Design;
-use crate::map::mapping::{LutMapping, MappingError};
+use crate::map::{LutMapping, MappingError};
 use crate::sat::SatSolver;
 
 /// Truth tables of interpolants span at most this many variables (ABC's `SFM_FANIN_MAX`).

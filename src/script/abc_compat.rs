@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::map::MapLutParams;
 use crate::opt::sfm::MfsParams;
 use crate::proof::dch::DchParams;
-use crate::proof::scorr::correspondence::CorrParams;
+use crate::proof::scorr::CorrParams;
 use crate::script::command::Command;
 
 #[derive(Error, Clone, PartialEq, Eq, Debug)]

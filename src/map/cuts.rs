@@ -69,10 +69,6 @@ impl Cut {
         self.len as usize
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
     /// Port of `If_CutMergeOrdered` (ifCut.c) behind the signature pre-check of `If_ObjPerformMappingAnd`:
     /// the union of both leaf sets, or `None` when it exceeds `max_size` leaves.
     pub fn merge(&self, other: &Cut, max_size: usize) -> Option<Cut> {

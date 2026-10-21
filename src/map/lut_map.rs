@@ -105,18 +105,6 @@ pub enum RoundKind {
     ExpandReduce,
 }
 
-impl RoundKind {
-    pub fn letter(self) -> char {
-        match self {
-            RoundKind::Preprocess => 'P',
-            RoundKind::Delay => 'D',
-            RoundKind::AreaFlow => 'F',
-            RoundKind::ExactArea => 'A',
-            RoundKind::ExpandReduce => 'E',
-        }
-    }
-}
-
 /// One `&if -v` line.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct RoundReport {

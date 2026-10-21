@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use crate::map::cuts::MAX_CUT_SIZE;
+use crate::map::MAX_CUT_SIZE;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum PinDelays {

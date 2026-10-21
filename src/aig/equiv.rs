@@ -202,10 +202,6 @@ impl Representatives {
     pub fn is_empty(&self) -> bool {
         self.reprs.is_empty()
     }
-
-    pub fn as_slice(&self) -> &[Option<Lit>] {
-        &self.reprs
-    }
 }
 
 /// Port of Gia_ManEquivReduce (giaEquiv.c) with `fUseAll = 1`, `fDualOut = 0`, `fSkipPhase = 0`:

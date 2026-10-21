@@ -3,8 +3,8 @@
 //! `Gia_ManRegNum` is 0, as for every XAIG: flops are boxes whose outputs are the last Tim PIs
 //! and whose inputs are the last Tim POs.
 
-pub mod dup;
-pub mod sweep;
+pub(crate) mod dup;
+pub(crate) mod sweep;
 
 use thiserror::Error;
 
@@ -175,23 +175,8 @@ impl Design {
         })
     }
 
-    /// An AIG without timing manager, boxes or registers.
-    pub fn plain(aig: Aig) -> Design {
-        Design {
-            aig,
-            timing: None,
-            box_aig: None,
-            reg_classes: None,
-            reg_inits: None,
-        }
-    }
-
     pub fn aig(&self) -> &Aig {
         &self.aig
-    }
-
-    pub fn into_aig(self) -> Aig {
-        self.aig
     }
 
     pub fn timing(&self) -> Option<&TimingManager> {

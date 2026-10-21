@@ -43,13 +43,6 @@ pub struct Cover {
     pub complemented: bool,
 }
 
-impl Cover {
-    /// Constant 0 is the empty cover, constant 1 the single empty cube.
-    pub fn is_const(&self) -> bool {
-        self.cubes.is_empty() || (self.cubes.len() == 1 && self.cubes[0] == 0)
-    }
-}
-
 #[derive(Clone, Debug)]
 struct Sop {
     cubes: Vec<u32>,

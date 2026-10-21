@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::map::MapLutParams;
 use crate::opt::sfm::MfsParams;
 use crate::proof::dch::DchParams;
-use crate::proof::scorr::correspondence::CorrParams;
+use crate::proof::scorr::CorrParams;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {

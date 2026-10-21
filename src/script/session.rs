@@ -265,14 +265,14 @@ impl Session {
                 )
                 .map_err(SessionError::Output)
             }
-            Command::Scorr(params) => match scorr(self.design()?.clone(), params)? {
+            Command::Scorr(params) => match scorr(self.design()?, params)? {
                 // ABC returns before Abc_FrameUpdateGia, so the mapping and choices stay.
-                ScorrOutcome::Combinational(_) => {
+                ScorrOutcome::Combinational => {
                     writeln!(out, "Warning: The network is combinational.")
                         .map_err(SessionError::Output)
                 }
                 ScorrOutcome::Swept(swept) => {
-                    self.design = Some(swept);
+                    self.design = Some(*swept);
                     self.choices = None;
                     self.mapping = None;
                     Ok(())
