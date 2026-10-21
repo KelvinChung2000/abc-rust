@@ -8,11 +8,10 @@
 //! the COs skipped. The mapping is monotonic, so "lowest id" decisions are unchanged.
 
 use crate::aig::dup::{dup_perm_flop, dup_remap_equiv, is_normalized};
-use crate::aig::equiv::EquivClasses;
+use crate::aig::equiv::{EquivClasses, Representatives};
 use crate::aig::seq::SeqAig;
 use crate::aig::strash::Strash;
 use crate::aig::{Aig, Lit, Node, Var};
-use crate::proof::dch::Representatives;
 use crate::tim::TimingManager;
 
 use super::dup::{Collapsed, dup_collapse, dup_normalize, dup_unnormalize, dup_with_boxes};

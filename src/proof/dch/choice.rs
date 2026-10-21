@@ -1,9 +1,9 @@
 //! Construction of the choice AIG from proved representatives (dchChoice.c) and its DFS
 //! reordering (aigDup.c).
 
+use crate::aig::equiv::Representatives;
 use crate::aig::{Aig, Lit, Node, Var};
 
-use super::Representatives;
 use super::strash::StrashAig;
 use super::traverse::{Dfs, TravIds, run_dfs};
 

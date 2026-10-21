@@ -21,6 +21,7 @@ use std::num::NonZeroUsize;
 use thiserror::Error;
 
 use crate::aig::choice::{ChoiceAig, ChoiceError};
+use crate::aig::equiv::Representatives;
 use crate::aig::random::Random;
 use crate::aig::{Aig, Lit, Node, Var};
 use crate::sat::SatSolver;
@@ -89,52 +90,6 @@ pub enum DchError {
     Choices(#[from] ChoiceError),
 }
 
-/// Proved equivalences of an AIG (`pReprs` after Dch_ComputeEquivalences), indexed by var.
-///
-/// `lit(v) == Some(r)` means `v` is functionally equal to the literal `r`, with
-/// `r.var() < v`; `r` is `Lit::FALSE` or `Lit::TRUE` for a constant node. Only ANDs have
-/// representatives and the relation is one level deep in the common case (a representative is
-/// a class head when proved). ABC stores a bare representative pointer and recovers the
-/// complement from the phases as `phase(v) ^ phase(r)`; here it is folded into the literal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Representatives {
-    reprs: Vec<Option<Lit>>,
-}
-
-impl Representatives {
-    pub fn lit(&self, var: Var) -> Option<Lit> {
-        self.reprs[var.index()]
-    }
-
-    /// Representative var only, as ABC's `Gia_ObjRepr` after Gia_ManReprFromAigRepr
-    /// (`Var::CONST` for constants).
-    pub fn var(&self, var: Var) -> Option<Var> {
-        self.lit(var).map(Lit::var)
-    }
-
-    /// Port of Gia_ObjReprSelf (gia.h).
-    pub fn var_or_self(&self, var: Var) -> Var {
-        self.var(var).unwrap_or(var)
-    }
-
-    /// Some var has a representative (the scan at the top of Gia_ManEquivReduce).
-    pub fn has_any(&self) -> bool {
-        self.reprs.iter().any(Option::is_some)
-    }
-
-    pub fn len(&self) -> usize {
-        self.reprs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.reprs.is_empty()
-    }
-
-    pub fn as_slice(&self) -> &[Option<Lit>] {
-        &self.reprs
-    }
-}
-
 fn check_reduced(aig: &Aig) -> Result<(), DchError> {
     for var in aig.and_vars() {
         let Node::And { fanin0, fanin1 } = aig.node(var) else {
@@ -170,7 +125,7 @@ pub fn compute_equivalences<S: SatSolver>(
         .enumerate()
         .map(|(index, repr)| repr.map(|repr| Lit::new(repr, phases[index] ^ phases[repr.index()])))
         .collect();
-    Ok(Representatives { reprs })
+    Ok(Representatives::new(reprs))
 }
 
 /// Port of the choice half of Gia_ManPerformDch (giaAig.c) and Dar_ManChoiceNew

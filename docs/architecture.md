@@ -8,7 +8,7 @@ abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference 
 
 | Module | Contents | ABC sources |
 |---|---|---|
-| `aig` | `Aig`, the struct-of-arrays GIA (`Gia_Man_t`): var 0 is the constant, CIs and ANDs share the var space, COs are a separate literal list. `strash` (`Gia_ManHashAnd`, read-time strash plus cleanup), `dup` (generic duplicators, `Gia_ManCleanup`, `Gia_ManDupNormalize`, `Gia_ManDupMoveLast`), `equiv` (`Gia_Rpr_t` classes), `choice` (`ChoiceAig`, the choice side table (`pSibls`) that choice generators build and `&if` maps), `seq` (`SeqAig`, PIs/ROs and POs/RIs), `random` (`Gia_ManRandom`) | giaHash.c, giaDup.c, giaScl.c, giaUtil.c, giaTim.c, cecClass.c |
+| `aig` | `Aig`, the struct-of-arrays GIA (`Gia_Man_t`): var 0 is the constant, CIs and ANDs share the var space, COs are a separate literal list. `strash` (`Gia_ManHashAnd`, read-time strash plus cleanup), `dup` (generic duplicators, `Gia_ManCleanup`, `Gia_ManDupNormalize`, `Gia_ManDupMoveLast`), `equiv` (`Gia_Rpr_t` candidate classes, the proved `Representatives` that `&sweep`'s engine returns, `Gia_ManEquivReduce`), `choice` (`ChoiceAig`, the choice side table (`pSibls`) that choice generators build and `&if` maps), `seq` (`SeqAig`, PIs/ROs and POs/RIs), `random` (`Gia_ManRandom`) | giaHash.c, giaDup.c, giaScl.c, giaUtil.c, giaTim.c, giaEquiv.c, cecClass.c |
 | `tim` | `TimingManager` (`Tim_Man_t`): CIs are the PIs then the box outputs, COs are the box inputs then the POs. Load and save of the `h` section, delay tables, arrival and required propagation through boxes, `Tim_ManReduce` | timMan.c, timDump.c, timBox.c, timTime.c, ifLibBox.c |
 | `design` | `Design`: the AIG plus what ABC keeps beside a `Gia_Man_t` for an XAIG (`pManTime`, `pAigExtra`, `vRegClasses`, `vRegInits`). `dup` holds the box-aware duplicators, `sweep` the shared `Gia_ManSweepWithBoxes` pipeline | giaTim.c, giaSweep.c |
 | `truth` | Truth tables, ISOP and factoring, truth-to-AIG | kitTruth.c, kitIsop.c, kitSop.c, kitFactor.c, kitGraph.c, kitHop.c, giaTruth.c |
@@ -31,7 +31,7 @@ abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference 
 | `opt::dar::strash` | `StrashAig`, ABC's mutable `Aig_Man_t` with fanouts, levels and MFFCs; only dar and dch use it | aigMan.c, aigObj.c, aigTable.c, aigFanout.c, aigMffc.c, aigTiming.c, aigUtil.c |
 | `proof::dch` | `compute_equivalences`, `compute_choices` | `&dch` | dchCore.c, dchMan.c, dchClass.c, dchSim.c, dchSimSat.c, dchSat.c, dchSweep.c, dchCnf.c, dchChoice.c |
 | `proof::csat` | `cbs`, `tas` circuit SAT | used by `&scorr` | giaCSat.c, giaCTas.c |
-| `opt::sweep` | `sweep` | `&sweep` | giaSweep.c, giaEquiv.c |
+| `opt::sweep` | `sweep` | `&sweep` | giaSweep.c |
 | `proof::scorr` | `scorr` | `&scorr` | cecCorr.c, cecClass.c, cecSeq.c, cecSolve.c, cecMan.c |
 | `opt::sfm` | `mfs` | `&mfs` | sfmCore.c, sfmNtk.c, sfmWin.c, sfmSat.c, sfmCnf.c, giaMfs.c |
 | `map` | `map_luts`, `map_network` | `&if` | ifCore.c, ifMap.c, ifCut.c, ifReduce.c, ifTime.c, ifTruth.c, ifMan.c, ifUtil.c, giaIf.c |

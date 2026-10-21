@@ -1,16 +1,13 @@
 //! `&sweep`: SAT-sweeping-based merging of equivalent nodes (Abc_CommandAbc9Sweep, abc.c;
 //! giaSweep.c), on the Dch_ComputeEquivalences engine of `proof::dch`.
 
-pub mod equiv;
-
 use thiserror::Error;
 
+use crate::aig::equiv::equiv_reduce;
 use crate::design::sweep::{Engine, sweep_with_boxes};
 use crate::design::{Design, DesignError};
 use crate::proof::dch::{DchError, DchParams, compute_equivalences};
 use crate::sat::SatSolver;
-
-use equiv::equiv_reduce;
 
 #[derive(Debug, Error)]
 pub enum SweepError {
