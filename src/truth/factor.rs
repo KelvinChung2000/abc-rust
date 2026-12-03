@@ -1,7 +1,7 @@
 //! Algebraic factoring of ISOP covers into factored forms (kitFactor.c, kitSop.c, kitGraph.c)
 //! and their AIGs (kitHop.c).
 //!
-//! After [`Kit_SopCreateInverse`](create_inverse) literal `2v` is the positive literal of
+//! After `Kit_SopCreateInverse` literal `2v` is the positive literal of
 //! `v` and `2v + 1` the negative one. Bit 31 marks cubes during division, which limits the
 //! cover to 15 variables.
 
