@@ -22,7 +22,7 @@ fn eval_exhaustive(aig: &Aig) -> Vec<Vec<bool>> {
     assert!(n_cis <= 10);
     let n_rows = 1usize << n_cis;
     let mut vals = vec![false; aig.num_vars()];
-    let mut outputs = vec![vec![false; n_rows]; aig.cos().len()];
+    let mut outputs = vec![Vec::with_capacity(n_rows); aig.cos().len()];
     for row in 0..n_rows {
         vals[0] = false;
         for (i, &ci) in aig.cis().iter().enumerate() {
@@ -37,7 +37,7 @@ fn eval_exhaustive(aig: &Aig) -> Vec<Vec<bool>> {
             }
         }
         for (co, &lit) in aig.cos().iter().enumerate() {
-            outputs[co][row] = vals[lit.var().index()] ^ lit.is_complemented();
+            outputs[co].push(vals[lit.var().index()] ^ lit.is_complemented());
         }
     }
     outputs
@@ -85,10 +85,10 @@ fn assert_equiv(a: &Aig, b: &Aig) {
     // Const0 is false.
     assert!(solver.add_clause(&[SatLit::new(sat_vars[0], true)]));
     let to_sat = |l: Lit| SatLit::new(sat_vars[l.var().index()], l.is_complemented());
-    for idx in 1..combined.num_vars() {
+    for (idx, &sat_var) in sat_vars.iter().enumerate().skip(1) {
         let v = abc_rust::aig::Var::from_index(idx);
         if let abc_rust::aig::Node::And { fanin0, fanin1 } = combined.node(v) {
-            let y = SatLit::positive(sat_vars[idx]);
+            let y = SatLit::positive(sat_var);
             let x0 = to_sat(fanin0);
             let x1 = to_sat(fanin1);
             assert!(solver.add_clause(&[!y, x0]));

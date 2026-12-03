@@ -71,7 +71,7 @@ impl Library {
         let mut truths: Vec<u32> = TERMINAL_TRUTHS.to_vec();
         nodes.reserve(num_objs);
         truths.reserve(num_objs);
-        for pair in NODE_LITS.chunks_exact(2) {
+        for pair in NODE_LITS.as_chunks::<2>().0 {
             let fan0 = LibId(pair[0] >> 1);
             let fan1 = LibId(pair[1] >> 1);
             let compl0 = pair[0] & 1 == 1;

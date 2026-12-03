@@ -65,12 +65,11 @@ impl<S: SatSolver, F: FnMut() -> S> Sweeper<'_, S, F> {
             match self.classes.repr(var) {
                 None => {}
                 Some(Var::CONST) => roots.push(var),
-                Some(repr) => {
-                    if !self.class_marked[repr.index()] {
-                        self.class_marked[repr.index()] = true;
-                        class_reprs.push(repr);
-                    }
+                Some(repr) if !self.class_marked[repr.index()] => {
+                    self.class_marked[repr.index()] = true;
+                    class_reprs.push(repr);
                 }
+                Some(_) => {}
             }
         }
         roots.sort_unstable();
