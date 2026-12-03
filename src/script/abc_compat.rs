@@ -162,6 +162,7 @@ fn parse_if(args: &[String]) -> Result<MapLutParams, ScriptError> {
                     params.delay_target = Some(number);
                 }
             }
+            "-a" => params.area_only = !params.area_only,
             // ABC verbosity only.
             "-v" => {}
             other if other.starts_with('-') => return Err(reject_flag(NAME, other)),
@@ -481,7 +482,7 @@ mod tests {
     #[rstest]
     #[case("&if -W 300 -D 2000 -v", Ok(MapLutParams { wire_delay: 300.0, delay_target: Some(2000.0), ..MapLutParams::default() }))]
     #[case("&if -R 10", Err(ScriptError::UnsupportedFlag { command: "&if".into(), flag: "-R".into() }))]
-    #[case("&if -a", Err(ScriptError::UnsupportedFlag { command: "&if".into(), flag: "-a".into() }))]
+    #[case("&if -a", Ok(MapLutParams { area_only: true, ..MapLutParams::default() }))]
     #[case("strash", Err(ScriptError::UnknownCommand { name: "strash".into() }))]
     fn if_and_unsupported_cases(
         #[case] text: &str,
