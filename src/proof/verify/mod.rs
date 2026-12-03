@@ -155,13 +155,16 @@ fn check_counts(
     }
 }
 
+/// The spec boxes the design kept (`vBoxPres`), or `None` when every spec box is collapsed.
+/// A design without boxes kept none, so every spec black box is swept; ABC aligns only when
+/// the design has boxes and otherwise fails the miter on the CI count.
 fn align_boxes(spec: &Design, implementation: &Design) -> Result<Option<Vec<bool>>, VerifyError> {
-    let (Some(spec_tim), Some(impl_tim)) = (spec.timing(), implementation.timing()) else {
+    let Some(spec_tim) = spec.timing().filter(|tim| tim.black_box_num() > 0) else {
         return Ok(None);
     };
-    if spec_tim.black_box_num() == 0 || impl_tim.box_num() == 0 {
-        return Ok(None);
-    }
+    let Some(impl_tim) = implementation.timing().filter(|tim| tim.box_num() > 0) else {
+        return Ok(Some(vec![false; spec_tim.box_num()]));
+    };
     match spec_tim.box_num().cmp(&impl_tim.box_num()) {
         Ordering::Less => Err(VerifyError::SpecHasFewerBoxes {
             spec: spec_tim.box_num(),
