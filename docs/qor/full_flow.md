@@ -8,8 +8,8 @@ Regenerate with `cargo run --release --bin qor-report -- --fixtures tests/fixtur
 
 Reference binaries:
 
-- yosys-abc `/home/kelvin/.local/state/yosys-0.68/bin/yosys-abc`, SHA-256 `42ff8dd3d3ee3ccb5407d6d6b1b9d388b1c3e184832cac69b1cb1bff11f11ad1`
-- mfs-abc `/tmp/claude-1000/abcbuild/abc`, SHA-256 `bbf615143cebc683d9ff95378511eb141149ec858314c9e5118c97f0eff3c2b3`
+- yosys-abc, SHA-256 `42ff8dd3d3ee3ccb5407d6d6b1b9d388b1c3e184832cac69b1cb1bff11f11ad1`
+- mfs-abc, SHA-256 `bbf615143cebc683d9ff95378511eb141149ec858314c9e5118c97f0eff3c2b3`
 
 | Fixture | Pass | Reference | ref and | ref ch | ref LUTs | ref edges | ref lev | abc-rust and | abc-rust ch | abc-rust LUTs | abc-rust edges | abc-rust lev | Differs |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|

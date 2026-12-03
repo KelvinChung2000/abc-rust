@@ -3,6 +3,7 @@
 abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference is the ABC source
 (commit 4161992), including its undocumented defaults. Each ported function carries a
 `/// Port of X (file.c).` line naming the ABC function and file.
+The FPGA synthesis modules in the section of that name are not ports and carry no such line.
 
 ## Core data
 
@@ -35,6 +36,22 @@ abc-rust ports the part of berkeley-abc that Yosys `abc9` drives. The reference 
 | `proof::scorr` | `scorr` | `&scorr` | cecCorr.c, cecClass.c, cecSeq.c, cecSolve.c, cecMan.c |
 | `opt::sfm` | `mfs` | `&mfs` | sfmCore.c, sfmNtk.c, sfmWin.c, sfmSat.c, sfmCnf.c, giaMfs.c |
 | `map` | `map_luts`, `map_network` | `&if` | ifCore.c, ifMap.c, ifCut.c, ifReduce.c, ifTime.c, ifTruth.c, ifMan.c, ifUtil.c, giaIf.c |
+
+## FPGA synthesis
+
+These modules are original work built on the ported passes. They carry no `Port of` line, and no
+ABC command reproduces their output. The abc9 script never calls them, and their additions to
+`map` and `opt::sfm` are off by default, so the parity tests above do not cover them.
+
+| Module | Entry points | Mechanism |
+|---|---|---|
+| `fpga` | `synthesize`, `synthesize_rounds` | Multi-snapshot AIG optimisation, `dch` choices, `map_network`, `mfs` and `lutpack` for a `LutArch` (uniform, fracturable or dual-output), keeping every feedback round |
+| `opt::dar::resub` | `resub_aig` | Bit-parallel 0- to 3-resubstitution over reconvergence-driven cuts, after `Abc_NtkResubstitute` (abcResub.c) |
+| `opt::dar` | `balance_aig`, `rewrite_aig`, `refactor_aig` | AIG-level wrappers of the `&dc2` building blocks |
+| `opt::lutpack` | `lutpack` | Support minimisation, single-fanout collapse and cone resynthesis over a LUT mapping |
+| `opt::decomp` | `decompose` | Recursive Ashenhurst-Curtis decomposition into K-LUTs whose bound sets may share free-set inputs, after the idea of ABC `lutpack` (opt/lpk) |
+| `opt::sfm` | `MfsParams::max_lut_size` | 2-divisor resubstitution that removes a single-fanout fanin when `max_lut_size` is set |
+| `map` | `MapLutParams::area_only`, `LutLibrary::pairing`, `cut_pool` | Area-only mapping rounds, a dual-output pairing cost in cut selection, and per-node priority cuts with truth tables for callers that select cuts themselves |
 
 ## The design value
 
@@ -115,6 +132,8 @@ with strashing.
 - `tests/yosys_e2e.rs`: Yosys `abc9 -exe abc-rust` flows checked with `equiv_opt` (the picorv32
   run is `--ignored`), and `synth_xilinx -flatten -abc9 -dff` with abc-rust checked by yosys-abc
   `&verify -s` through the boxes.
+- `tests/fpga_synth.rs`: `resub_aig`, `lutpack` and `synthesize` on the fixtures, each result
+  proved equivalent to its input by SAT, and the fracturable and feedback-round variants.
 - `qor-report` compares LUTs, levels and edges against yosys-abc on the `*_k*` fixtures that
   `scripts/gen_fixtures.sh` generates; `qor-report full-flow` compares every pass of the abc9
   script on these and `picorv32_xilinx`; its output is `docs/qor/full_flow.md`.

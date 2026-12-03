@@ -296,10 +296,8 @@ fn counts_cells(counts: &PassCounts) -> String {
 
 pub(crate) fn report(cli: &Cli, mfs_abc: &Path) -> Result<String, ReportError> {
     let mut out = format!(
-        "Reference binaries:\n\n- yosys-abc `{}`, SHA-256 `{}`\n- mfs-abc `{}`, SHA-256 `{}`\n\n",
-        cli.abc.display(),
+        "Reference binaries:\n\n- yosys-abc, SHA-256 `{}`\n- mfs-abc, SHA-256 `{}`\n\n",
         sha256(&cli.abc)?,
-        mfs_abc.display(),
         sha256(mfs_abc)?,
     );
     let mut passes = String::from(
