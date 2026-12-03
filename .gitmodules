@@ -1,0 +1,5 @@
+[submodule "third_party/yosys"]
+	path = third_party/yosys
+	url = https://github.com/YosysHQ/yosys
+	update = none
+	shallow = true

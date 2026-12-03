@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["fpga", "logic-synthesis", "lut-mapping", "aig", "yosys"]
 categories = ["science", "command-line-utilities"]
 autobins = false
+exclude = ["/third_party", "/.github"]
 
 [lib]
 name = "abc_rust"
