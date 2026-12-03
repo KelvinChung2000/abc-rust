@@ -43,7 +43,6 @@ pub enum SessionError {
     Scorr(#[from] ScorrError),
     #[error("&sweep failed: {0}")]
     Sweep(#[from] SweepError),
-    /// ABC prints the message and keeps the design.
     #[error("&mfs failed: {0}")]
     Mfs(#[from] MfsError),
     #[error("&dc2 failed: {0}")]
@@ -369,7 +368,16 @@ impl Session {
                     design,
                     mapping,
                     changed_nodes,
-                } = mfs(design, mapping, params, BatSat::default)?;
+                } = match mfs(design, mapping, params, BatSat::default) {
+                    Err(MfsError::Rejected(rejection)) => {
+                        return writeln!(
+                            out,
+                            "{rejection}\nError: Abc_FrameUpdateGia(): Transformation has failed."
+                        )
+                        .map_err(SessionError::Output);
+                    }
+                    result => result?,
+                };
                 if changed_nodes == 0 && design.timing().is_some() {
                     writeln!(out, "The network is not changed by \"&mfs\".")
                         .map_err(SessionError::Output)?;

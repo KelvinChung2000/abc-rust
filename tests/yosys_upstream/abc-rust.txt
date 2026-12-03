@@ -6,7 +6,6 @@ arch/gatemate/latches.ys
 arch/gatemate/logic.ys
 arch/gatemate/luttrees.ys
 arch/gatemate/mux.ys
-arch/xilinx/dsp_abc9.ys
 techmap/abc9.ys
 techmap/xaiger2-5169.ys
 various/abc9.ys

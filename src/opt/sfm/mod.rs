@@ -72,8 +72,10 @@ impl Default for MfsParams {
 
 /// Reasons `&mfs` refuses to run. ABC prints the message, returns no network, and its
 /// frame keeps the current AIG.
+/// An input Abc_CommandAbc9Mfs or Gia_ManPerformMfs refuses; ABC prints the message and
+/// keeps the network.
 #[derive(Error, Clone, PartialEq, Eq, Debug)]
-pub enum MfsError {
+pub enum MfsRejection {
     #[error(
         "The current mapping has nodes with more than 15 inputs. Cannot use \"mfs\" (LUT at {root:?} has {leaves} leaves)."
     )]
@@ -86,6 +88,12 @@ pub enum MfsError {
         "Currently \"&mfs\" cannot process the network containing white-boxes with more than 15 inputs ({inputs} box AIG CIs)."
     )]
     WhiteBoxTooWide { inputs: usize },
+}
+
+#[derive(Error, Clone, PartialEq, Eq, Debug)]
+pub enum MfsError {
+    #[error(transparent)]
+    Rejected(#[from] MfsRejection),
     #[error("invalid LUT mapping: {0}")]
     InvalidMapping(#[from] MappingError),
 }
@@ -99,25 +107,25 @@ pub struct MfsOutput {
     pub changed_nodes: usize,
 }
 
-/// The failure that ends `&mfs` before any work, in ABC's order.
-fn check_inputs(design: &Design, mapping: &LutMapping) -> Result<(), MfsError> {
+/// The rejection that ends `&mfs` before any work, in ABC's order.
+fn check_inputs(design: &Design, mapping: &LutMapping) -> Result<(), MfsRejection> {
     if let Some(lut) = mapping
         .luts
         .iter()
         .find(|lut| lut.leaves.len() > MAX_SUPPORT)
     {
-        return Err(MfsError::LutTooLarge {
+        return Err(MfsRejection::LutTooLarge {
             root: lut.root,
             leaves: lut.leaves.len(),
         });
     }
-    // Source 4161992 fails only with boxes; the Yosys 0.68 yosys-abc binary also fails with
+    // Source 4161992 rejects only with boxes; the Yosys 0.68 yosys-abc binary also rejects
     // a timing manager and zero boxes, which skips `&mfs` on every generic-flow run.
     if design.timing().is_some() {
         match design.box_aig() {
-            None if design.box_num() > 0 => return Err(MfsError::MissingBoxAig),
+            None if design.box_num() > 0 => return Err(MfsRejection::MissingBoxAig),
             Some(box_aig) if box_aig.cis().len() > MAX_SUPPORT => {
-                return Err(MfsError::WhiteBoxTooWide {
+                return Err(MfsRejection::WhiteBoxTooWide {
                     inputs: box_aig.cis().len(),
                 });
             }

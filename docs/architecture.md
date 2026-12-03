@@ -116,7 +116,9 @@ and keeps choices that `&if` cannot map with one. `&scorr`
 on a design without flop boxes prints "The network is combinational." and keeps the AIG, mapping and
 choices, as ABC returns before Abc_FrameUpdateGia; with flop boxes and no box AIG it is an error
 where ABC prints and keeps the design. `&mfs` needs a LUT mapping and installs its result with the
-new mapping. `read_xaig` returns the AIG as stored; `&read` strashes it, as Gia_AigerReadFromMemory
+new mapping. When Gia_ManPerformMfs refuses the input (a LUT or white box with more than 15 inputs,
+or boxes without a box AIG), `&mfs` prints ABC's message and keeps the design, mapping and choices,
+as Abc_FrameUpdateGia does with a NULL result. `read_xaig` returns the AIG as stored; `&read` strashes it, as Gia_AigerReadFromMemory
 does while reading. The box AIG of `a` is strashed inside the reader, since ABC reads it recursively
 with strashing.
 
