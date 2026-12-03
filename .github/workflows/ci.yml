@@ -47,10 +47,9 @@ jobs:
         with:
           path: ${{ env.YOSYS_PREFIX }}
           key: yosys-${{ env.YOSYS_REF }}-ubuntu-24.04
-      - if: steps.yosys-cache.outputs.cache-hit != 'true'
-        run: |
+      - run: |
           sudo apt-get update
-          sudo apt-get install -y bison flex gawk libffi-dev libfl-dev libreadline-dev pkg-config tcl-dev zlib1g-dev
+          sudo apt-get install -y bison clang flex gawk libffi-dev libfl-dev libreadline-dev lld pkg-config tcl-dev zlib1g-dev
       - if: steps.yosys-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
