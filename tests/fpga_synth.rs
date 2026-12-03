@@ -1,8 +1,11 @@
 mod common;
 
 use abc_rust::aig::{Aig, Lit};
-use abc_rust::fpga::{FpgaSynthParams, LutArch, SynthGoal, synthesize, synthesize_rounds};
-use abc_rust::io::read_xaig;
+use abc_rust::fpga::{
+    CiArrivals, FpgaSynthError, FpgaSynthParams, LutArch, Recipe, SynthGoal, SynthTiming,
+    synthesize, synthesize_best, synthesize_rounds,
+};
+use abc_rust::io::{LutEntry, LutLibrary, PinDelays, read_xaig};
 use abc_rust::map::{Lut, LutMapping};
 use abc_rust::opt::dar::{ResubParams, resub_aig};
 use abc_rust::opt::lutpack::{LutpackParams, lutpack};
@@ -235,6 +238,7 @@ fn fpga_synthesize_is_valid_and_equivalent(
         goal,
         rounds,
         cuts_per_node: 16,
+        timing: SynthTiming::default(),
     };
     let out = synthesize(&aig, &params).unwrap();
     out.mapping.validate(&out.aig, k).unwrap();
@@ -257,6 +261,7 @@ fn fpga_synthesize_fracturable_is_valid_and_equivalent(
         goal: SynthGoal::Area,
         rounds: 2,
         cuts_per_node: 16,
+        timing: SynthTiming::default(),
     };
     let out = synthesize(&aig, &params).unwrap();
     out.mapping.validate(&out.aig, max_k).unwrap();
@@ -281,6 +286,127 @@ fn fpga_synthesize_returns_last_accepted_round(#[case] design: &str, #[case] k: 
     assert_eq!(
         (out.luts, out.edges, out.depth),
         (last.luts, last.edges, last.depth)
+    );
+}
+
+fn flut5_arch() -> LutArch {
+    let pins = [0.65, 0.65, 0.70, 0.70, 0.75];
+    let entries = (1..=pins.len())
+        .map(|k| LutEntry {
+            area: 1.0,
+            pin_delays: PinDelays::PerPin(pins[..k].to_vec()),
+        })
+        .collect();
+    LutArch {
+        max_lut_size: pins.len(),
+        fracturable: None,
+        library: Some(LutLibrary::from_entries(entries).unwrap()),
+    }
+}
+
+fn alternating_arrivals(aig: &Aig) -> SynthTiming {
+    SynthTiming {
+        ci_arrivals: CiArrivals::PerCi(
+            (0..aig.cis().len())
+                .map(|ci| if ci % 2 == 0 { 0.12 } else { 0.0 })
+                .collect(),
+        ),
+        wire_delay: 0.0,
+    }
+}
+
+#[rstest]
+#[case("ctrl", LutArch::uniform(4), false)]
+#[case("int2float", LutArch::uniform(6), false)]
+#[case("router", flut5_arch(), true)]
+#[case("i2c", flut5_arch(), true)]
+#[case("ctrl", LutArch::fracturable(6, 5, 0.55), false)]
+fn synthesize_best_is_equivalent_and_dominates_abc9(
+    #[case] design: &str,
+    #[case] arch: LutArch,
+    #[case] timed: bool,
+) {
+    let aig = load_aig(design, 4);
+    let timing = match timed {
+        true => alternating_arrivals(&aig),
+        false => SynthTiming::default(),
+    };
+    let synth = synthesize_best(&aig, &arch, &timing).unwrap();
+    for candidate in &synth.candidates {
+        let output = &candidate.output;
+        output
+            .mapping
+            .validate(&output.aig, arch.max_lut_size)
+            .unwrap();
+        assert_equiv(&aig, &output.aig);
+    }
+    let abc9 = &synth
+        .candidates
+        .iter()
+        .find(|c| c.recipe == Recipe::Abc9Mfs)
+        .unwrap()
+        .output;
+    let best = &synth.best().output;
+    assert!(
+        best.delay <= abc9.delay + 1e-4,
+        "delay {} > abc9 {}",
+        best.delay,
+        abc9.delay
+    );
+    for candidate in synth
+        .candidates
+        .iter()
+        .filter(|c| c.output.delay <= abc9.delay + 1e-4)
+    {
+        let output = &candidate.output;
+        let smaller = output.area < best.area - 1e-4
+            || ((output.area - best.area).abs() <= 1e-4
+                && (output.luts, output.edges) < (best.luts, best.edges));
+        assert!(
+            !smaller,
+            "{:?} is smaller than the chosen {:?}",
+            candidate.recipe,
+            synth.best().recipe
+        );
+    }
+}
+
+#[test]
+fn and_free_aig_maps_to_no_luts_and_keeps_ci_arrivals() {
+    let mut aig = Aig::new();
+    let a = aig.add_ci();
+    let b = aig.add_ci();
+    aig.add_co(a);
+    aig.add_co(!b);
+    aig.add_co(Lit::TRUE);
+    let timing = SynthTiming {
+        ci_arrivals: CiArrivals::PerCi(vec![0.5, 0.2]),
+        wire_delay: 0.0,
+    };
+    let params = FpgaSynthParams {
+        timing: timing.clone(),
+        ..FpgaSynthParams::area(4)
+    };
+    let engine = synthesize(&aig, &params).unwrap();
+    let synth = synthesize_best(&aig, &LutArch::uniform(4), &timing).unwrap();
+    assert_eq!(synth.best().recipe, Recipe::Wires);
+    for output in [&engine, &synth.best().output] {
+        assert_eq!((output.luts, output.delay), (0, 0.5));
+        assert_equiv(&aig, &output.aig);
+    }
+}
+
+#[test]
+fn synthesize_best_rejects_an_arrival_per_ci_mismatch() {
+    let aig = load_aig("ctrl", 4);
+    let timing = SynthTiming {
+        ci_arrivals: CiArrivals::PerCi(vec![0.0; aig.cis().len() + 1]),
+        wire_delay: 0.0,
+    };
+    let error = synthesize_best(&aig, &LutArch::uniform(4), &timing).unwrap_err();
+    assert!(
+        matches!(error, FpgaSynthError::CiArrivals { .. }),
+        "{error}"
     );
 }
 

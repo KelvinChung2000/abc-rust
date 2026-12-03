@@ -4,6 +4,8 @@ use rustc_hash::FxHashSet;
 use thiserror::Error;
 
 use crate::aig::{Aig, Node, Var};
+use crate::io::LutLibrary;
+use crate::map::mapper::{FLOAT_LARGE, LutCosts};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lut {
@@ -165,6 +167,48 @@ impl LutMapping {
             levels,
             size_histogram,
         }
+    }
+
+    /// Latest CO arrival of a mapping that passed [`LutMapping::validate`], with CI `i` arriving
+    /// at `ci_arrivals[i]` and each LUT delayed as `If_CutDelay` does under `library` plus
+    /// `wire_delay`. Equals the mapper's final delay. Panics unless there is one arrival per CI.
+    pub fn delay(
+        &self,
+        aig: &Aig,
+        library: &LutLibrary,
+        wire_delay: f32,
+        ci_arrivals: &[f32],
+    ) -> f32 {
+        assert_eq!(ci_arrivals.len(), aig.cis().len(), "one arrival per CI");
+        let costs = LutCosts::new(library, wire_delay);
+        let mut arrival = vec![-FLOAT_LARGE; aig.num_vars()];
+        for (&ci, &at) in aig.cis().iter().zip(ci_arrivals) {
+            arrival[ci.index()] = at;
+        }
+        let mut order: Vec<&Lut> = self.luts.iter().collect();
+        order.sort_by_key(|lut| lut.root);
+        for lut in order {
+            let mut leaves: Vec<f32> = lut.leaves.iter().map(|l| arrival[l.index()]).collect();
+            let pins = costs.delay_of(leaves.len());
+            let latest = if costs.per_pin() {
+                leaves.sort_by(|a, b| b.total_cmp(a));
+                leaves
+                    .iter()
+                    .zip(pins)
+                    .map(|(at, pin)| at + pin)
+                    .fold(-FLOAT_LARGE, f32::max)
+            } else {
+                leaves
+                    .iter()
+                    .map(|at| at + pins[0])
+                    .fold(-FLOAT_LARGE, f32::max)
+            };
+            arrival[lut.root.index()] = latest;
+        }
+        aig.cos()
+            .iter()
+            .map(|co| arrival[co.var().index()])
+            .fold(-FLOAT_LARGE, f32::max)
     }
 
     pub fn max_leaves(&self) -> usize {

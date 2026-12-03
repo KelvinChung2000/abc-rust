@@ -1,11 +1,14 @@
 mod common;
 
 use abc_rust::aig::{Aig, Lit, Var};
-use abc_rust::io::{LutLibrary, Xaig, read_xaig};
+use abc_rust::io::{LutEntry, LutLibrary, PinDelays, Xaig, read_xaig};
 use abc_rust::map::{
     MapInput, MapLutParams, MapWarning, MappedNetwork, Network, TimingManager, map_luts,
     map_network,
 };
+use abc_rust::opt::dar::{DchSnapshotParams, choice_miter, dch_snapshots};
+use abc_rust::proof::dch::{DchParams, compute_choices};
+use abc_rust::sat::BatSat;
 use common::{fixture_bytes, fixture_text};
 use rstest::rstest;
 
@@ -96,4 +99,81 @@ fn unreachable_delay_target_warns_and_maps() {
         panic!("a plain input is mapped in place")
     };
     mapping.validate(x.design.aig(), 6).unwrap();
+}
+
+fn per_pin_library(k: usize) -> LutLibrary {
+    LutLibrary::from_entries(
+        (1..=k)
+            .map(|size| LutEntry {
+                area: size as f32,
+                pin_delays: PinDelays::PerPin(
+                    (0..size).map(|pin| 0.4 + 0.15 * pin as f32).collect(),
+                ),
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+#[rstest]
+#[case("ctrl", 4, false, 0.0, false)]
+#[case("i2c", 4, true, 0.0, false)]
+#[case("i2c", 6, true, 0.25, false)]
+#[case("router", 6, false, 0.25, true)]
+#[case("cavlc", 6, true, 0.25, true)]
+fn mapping_delay_equals_mapper_final_delay(
+    #[case] design: &str,
+    #[case] k: usize,
+    #[case] per_pin: bool,
+    #[case] wire_delay: f32,
+    #[case] choices: bool,
+) {
+    let (x, unit) = load(design, k);
+    let library = if per_pin { per_pin_library(k) } else { unit };
+    let aig = x.design.aig();
+    let arrivals: Vec<f32> = (0..aig.cis().len())
+        .map(|ci| (ci % 5) as f32 * 0.3)
+        .collect();
+    let timing = TimingManager::without_boxes(aig.cis().len(), aig.cos().len(), &arrivals);
+    let snapshots = dch_snapshots(
+        aig,
+        &DchSnapshotParams {
+            light_synthesis: true,
+        },
+    )
+    .unwrap();
+    let choice_aig = compute_choices(
+        &choice_miter(&snapshots),
+        snapshots.len(),
+        &DchParams::abc9_dch(),
+        BatSat::default,
+    )
+    .unwrap();
+    let network = match choices {
+        true => Network::Choices(&choice_aig),
+        false => Network::Plain(aig),
+    };
+    let params = MapLutParams {
+        wire_delay,
+        ..MapLutParams::default()
+    };
+    let outcome = map_network(
+        &MapInput {
+            network,
+            timing: &timing,
+        },
+        &library,
+        &params,
+    )
+    .unwrap();
+    let (mapped_aig, mapping) = match outcome.mapped {
+        MappedNetwork::OnInput(mapping) => (aig.clone(), mapping),
+        MappedNetwork::Rebuilt { aig, mapping } => (aig, mapping),
+    };
+    let delay = mapping.delay(&mapped_aig, &library, wire_delay, &arrivals);
+    assert!(
+        (delay - outcome.delay).abs() <= 1e-4,
+        "evaluator {delay} against mapper {}",
+        outcome.delay
+    );
 }

@@ -24,6 +24,10 @@ use crate::proof::dch::{DchError, DchParams, compute_choices};
 use crate::sat::BatSat;
 use crate::tim::TimingManager;
 
+mod best;
+
+pub use best::{BestSynth, Candidate, Recipe, synthesize_best};
+
 /// Optimization objective for FPGA LUT synthesis.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SynthGoal {
@@ -127,11 +131,42 @@ impl LutArch {
     }
 }
 
+/// Arrival time of each CI of the AIG given to [`synthesize`].
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum CiArrivals {
+    #[default]
+    Zero,
+    /// One arrival per CI, in CI order.
+    PerCi(Vec<f32>),
+}
+
+/// The delay model the mapper optimises and [`FpgaSynthOutput::delay`] reports: the LUT
+/// library's pin delays, plus `wire_delay` on every LUT input, from the CI arrivals.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct SynthTiming {
+    pub ci_arrivals: CiArrivals,
+    pub wire_delay: f32,
+}
+
+impl SynthTiming {
+    fn arrivals(&self, ci_num: usize) -> Result<Vec<f32>, FpgaSynthError> {
+        match &self.ci_arrivals {
+            CiArrivals::Zero => Ok(vec![0.0; ci_num]),
+            CiArrivals::PerCi(arrivals) if arrivals.len() == ci_num => Ok(arrivals.clone()),
+            CiArrivals::PerCi(arrivals) => Err(FpgaSynthError::CiArrivals {
+                arrivals: arrivals.len(),
+                cis: ci_num,
+            }),
+        }
+    }
+}
+
 /// Parameters controlling [`synthesize`].
 #[derive(Clone, Debug)]
 pub struct FpgaSynthParams {
     pub arch: LutArch,
     pub goal: SynthGoal,
+    pub timing: SynthTiming,
     /// Number of synthesis-mapping feedback rounds (`1` = single pass, `2` = feed back post-MFS AIG).
     pub rounds: usize,
     /// Priority cuts retained per AIG node during mapping.
@@ -143,6 +178,7 @@ impl FpgaSynthParams {
         FpgaSynthParams {
             arch: LutArch::uniform(k),
             goal: SynthGoal::Area,
+            timing: SynthTiming::default(),
             rounds: 4,
             cuts_per_node: 16,
         }
@@ -152,6 +188,7 @@ impl FpgaSynthParams {
         FpgaSynthParams {
             arch: LutArch::uniform(k),
             goal: SynthGoal::Balanced { delay_relax_pct },
+            timing: SynthTiming::default(),
             rounds: 2,
             cuts_per_node: 16,
         }
@@ -161,6 +198,7 @@ impl FpgaSynthParams {
         FpgaSynthParams {
             arch: LutArch::uniform(k),
             goal: SynthGoal::Delay,
+            timing: SynthTiming::default(),
             rounds: 1,
             cuts_per_node: 12,
         }
@@ -170,6 +208,8 @@ impl FpgaSynthParams {
 /// Errors from [`synthesize`].
 #[derive(Debug, thiserror::Error)]
 pub enum FpgaSynthError {
+    #[error("{arrivals} CI arrivals for an AIG with {cis} CIs; give one arrival per CI")]
+    CiArrivals { arrivals: usize, cis: usize },
     #[error("invalid LUT library: {0}")]
     Library(#[from] LibraryError),
     #[error("design error: {0}")]
@@ -193,15 +233,32 @@ pub struct FpgaSynthOutput {
     pub mapping: LutMapping,
     pub luts: usize,
     pub edges: usize,
+    /// Longest LUT chain in LUTs.
     pub depth: usize,
+    /// Latest CO arrival under [`SynthTiming`]; `-1e20` (`-IF_FLOAT_LARGE`) when every CO is
+    /// a constant.
+    pub delay: f32,
     pub area: f32,
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Score {
+    area: f32,
+    luts: usize,
+    edges: usize,
+    depth: usize,
+    delay: f32,
+}
+
+const SCORE_EPS: f32 = 1e-4;
 
 fn score_mapping(
     aig: &Aig,
     mapping: &LutMapping,
     library: &LutLibrary,
-) -> (f32, usize, usize, usize) {
+    timing: &SynthTiming,
+    arrivals: &[f32],
+) -> Score {
     let stats = mapping.stats(aig);
     let area: f32 = mapping
         .luts
@@ -211,34 +268,30 @@ fn score_mapping(
             library.entry(sz).area
         })
         .sum();
-    (
+    Score {
         area,
-        stats.lut_count,
-        stats.edge_count,
-        stats.levels as usize,
-    )
+        luts: stats.lut_count,
+        edges: stats.edge_count,
+        depth: stats.levels as usize,
+        delay: mapping.delay(aig, library, timing.wire_delay, arrivals),
+    }
 }
 
-fn is_better(
-    cand: (f32, usize, usize, usize),
-    best: (f32, usize, usize, usize),
-    goal: SynthGoal,
-) -> bool {
-    let eps = 1e-4;
+fn is_better(cand: Score, best: Score, goal: SynthGoal) -> bool {
+    let area_order = || {
+        cand.area < best.area - SCORE_EPS
+            || ((cand.area - best.area).abs() <= SCORE_EPS
+                && (cand.luts < best.luts || (cand.luts == best.luts && cand.edges < best.edges)))
+    };
+    let delay_ties = (cand.delay - best.delay).abs() <= SCORE_EPS;
     match goal {
-        SynthGoal::Delay => {
-            cand.3 < best.3
-                || (cand.3 == best.3
-                    && (cand.0 < best.0 - eps
-                        || ((cand.0 - best.0).abs() <= eps
-                            && (cand.1 < best.1 || (cand.1 == best.1 && cand.2 < best.2)))))
-        }
+        SynthGoal::Delay => cand.delay < best.delay - SCORE_EPS || (delay_ties && area_order()),
         SynthGoal::Area | SynthGoal::Balanced { .. } => {
-            cand.0 < best.0 - eps
-                || ((cand.0 - best.0).abs() <= eps
-                    && (cand.1 < best.1
-                        || (cand.1 == best.1
-                            && (cand.2 < best.2 || (cand.2 == best.2 && cand.3 < best.3)))))
+            area_order()
+                || ((cand.area - best.area).abs() <= SCORE_EPS
+                    && cand.luts == best.luts
+                    && cand.edges == best.edges
+                    && cand.delay < best.delay - SCORE_EPS)
         }
     }
 }
@@ -247,6 +300,7 @@ fn map_choices(
     snapshots: &[Aig],
     library: &LutLibrary,
     params: &FpgaSynthParams,
+    arrivals: &[f32],
 ) -> Result<(Aig, LutMapping), FpgaSynthError> {
     let miter = choice_miter(snapshots);
     let choices = compute_choices(
@@ -255,9 +309,7 @@ fn map_choices(
         &DchParams::abc9_dch(),
         BatSat::default,
     )?;
-    let ci_num = choices.aig().cis().len();
-    let timing =
-        TimingManager::without_boxes(ci_num, choices.aig().cos().len(), &vec![0.0; ci_num]);
+    let timing = TimingManager::without_boxes(arrivals.len(), choices.aig().cos().len(), arrivals);
     let input = MapInput {
         network: Network::Choices(&choices),
         timing: &timing,
@@ -271,6 +323,7 @@ fn map_choices(
             preprocess: false,
             expand_reduce: true,
             area_only: true,
+            wire_delay: params.timing.wire_delay,
             ..MapLutParams::default()
         },
         SynthGoal::Balanced { delay_relax_pct } => MapLutParams {
@@ -282,6 +335,7 @@ fn map_choices(
             preprocess: true,
             expand_reduce: true,
             area_only: false,
+            wire_delay: params.timing.wire_delay,
             ..MapLutParams::default()
         },
         SynthGoal::Delay => MapLutParams {
@@ -292,6 +346,7 @@ fn map_choices(
             preprocess: true,
             expand_reduce: true,
             area_only: false,
+            wire_delay: params.timing.wire_delay,
             ..MapLutParams::default()
         },
     };
@@ -435,36 +490,64 @@ pub fn synthesize_rounds(
     params: &FpgaSynthParams,
 ) -> Result<Vec<SynthRound>, FpgaSynthError> {
     let library = params.arch.build_library()?;
-    let k = library.max_lut_size();
-    let empty = |aig: Aig| {
-        vec![SynthRound {
-            output: FpgaSynthOutput {
-                aig,
-                mapping: LutMapping::default(),
-                luts: 0,
-                edges: 0,
-                depth: 0,
-                area: 0.0,
-            },
-            accepted: true,
-        }]
-    };
-    if aig.num_ands() == 0 {
-        return Ok(empty(aig.clone()));
-    }
-
-    let cleaned = strash_and_cleanup(aig);
-    let design = Design::new(cleaned, None, None, None, None)?;
-    let swept = sweep(&design, &DchParams::default(), BatSat::default)?;
-    let base_aig = swept.aig().clone();
+    let arrivals = params.timing.arrivals(aig.cis().len())?;
+    let base_aig = sweep_input(aig)?;
     if base_aig.num_ands() == 0 {
-        return Ok(empty(base_aig));
+        return Ok(vec![SynthRound {
+            output: wires_output(base_aig, &library, &params.timing, &arrivals),
+            accepted: true,
+        }]);
     }
+    rounds_on_swept(&base_aig, &library, params, &arrivals)
+}
+
+/// Strashes `aig`, drops dangling logic and merges SAT-proved equivalent nodes, keeping every
+/// CI and CO in order.
+fn sweep_input(aig: &Aig) -> Result<Aig, FpgaSynthError> {
+    let design = Design::new(strash_and_cleanup(aig), None, None, None, None)?;
+    let swept = sweep(&design, &DchParams::default(), BatSat::default)?
+        .aig()
+        .clone();
+    assert_eq!(swept.cis().len(), aig.cis().len(), "sweep keeps every CI");
+    Ok(swept)
+}
+
+/// The output of an AIG without ANDs: every CO is a CI or a constant, so no LUT is needed.
+fn wires_output(
+    aig: Aig,
+    library: &LutLibrary,
+    timing: &SynthTiming,
+    arrivals: &[f32],
+) -> FpgaSynthOutput {
+    let mapping = LutMapping::default();
+    let score = score_mapping(&aig, &mapping, library, timing, arrivals);
+    output_of(aig, mapping, score)
+}
+
+fn output_of(aig: Aig, mapping: LutMapping, score: Score) -> FpgaSynthOutput {
+    FpgaSynthOutput {
+        aig,
+        mapping,
+        area: score.area,
+        luts: score.luts,
+        edges: score.edges,
+        depth: score.depth,
+        delay: score.delay,
+    }
+}
+
+fn rounds_on_swept(
+    base_aig: &Aig,
+    library: &LutLibrary,
+    params: &FpgaSynthParams,
+    arrivals: &[f32],
+) -> Result<Vec<SynthRound>, FpgaSynthError> {
+    let k = library.max_lut_size();
 
     // Stage 1: AIG optimization & choice snapshots.
     let snapshots = match params.goal {
         SynthGoal::Delay => {
-            let opt = dc2(&base_aig, &Dc2Params::default())?;
+            let opt = dc2(base_aig, &Dc2Params::default())?;
             let opt = resub_aig(
                 &opt,
                 &ResubParams {
@@ -481,9 +564,9 @@ pub fn synthesize_rounds(
                 },
             )?
         }
-        SynthGoal::Area => area_optimize_aig(&base_aig)?,
+        SynthGoal::Area => area_optimize_aig(base_aig)?,
         SynthGoal::Balanced { .. } => {
-            let mut snaps = area_optimize_aig(&base_aig)?;
+            let mut snaps = area_optimize_aig(base_aig)?;
             let bal = balance_aig(&snaps[0], true)?;
             snaps.insert(1, bal);
             snaps
@@ -491,20 +574,12 @@ pub fn synthesize_rounds(
     };
 
     // Stage 2 & 3: Choice LUT mapping + post-mapping lutpack / MFS.
-    let (mapped_aig, mapping) = map_choices(&snapshots, &library, params)?;
+    let (mapped_aig, mapping) = map_choices(&snapshots, library, params, arrivals)?;
     let (mut best_aig, first_mapping) = post_optimize(mapped_aig, mapping, k, params.goal)?;
-    let mut best_score = score_mapping(&best_aig, &first_mapping, &library);
-    let output =
-        |aig: Aig, mapping: LutMapping, score: (f32, usize, usize, usize)| FpgaSynthOutput {
-            aig,
-            mapping,
-            area: score.0,
-            luts: score.1,
-            edges: score.2,
-            depth: score.3,
-        };
+    let mut best_score =
+        score_mapping(&best_aig, &first_mapping, library, &params.timing, arrivals);
     let mut rounds = vec![SynthRound {
-        output: output(best_aig.clone(), first_mapping, best_score),
+        output: output_of(best_aig.clone(), first_mapping, best_score),
         accepted: true,
     }];
 
@@ -531,12 +606,12 @@ pub fn synthesize_rounds(
         if matches!(params.goal, SynthGoal::Balanced { .. }) {
             fb_snaps.push(balance_aig(&fb_snaps[0], true)?);
         }
-        let (cand_aig, cand_mapping) = map_choices(&fb_snaps, &library, params)?;
+        let (cand_aig, cand_mapping) = map_choices(&fb_snaps, library, params, arrivals)?;
         let (cand_aig, cand_mapping) = post_optimize(cand_aig, cand_mapping, k, params.goal)?;
-        let cand_score = score_mapping(&cand_aig, &cand_mapping, &library);
+        let cand_score = score_mapping(&cand_aig, &cand_mapping, library, &params.timing, arrivals);
         let accepted = is_better(cand_score, best_score, params.goal);
         rounds.push(SynthRound {
-            output: output(cand_aig.clone(), cand_mapping, cand_score),
+            output: output_of(cand_aig.clone(), cand_mapping, cand_score),
             accepted,
         });
         if !accepted {
