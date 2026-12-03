@@ -6,7 +6,9 @@ abc-rust is a Rust port of the [ABC](https://github.com/berkeley-abc/abc) passes
 
 ## Scope
 
-The binary accepts `read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep`, `&dc2`, `&dch`, `&if`, `&mfs`, `&write`, `echo` and `time`. Any other command stops the script with an error before a pass runs. `&verify` is one of them, so Yosys must run with `abc9.verify` set to 0.
+The binary accepts `read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep`, `&dc2`, `&dch`, `&if`, `&mfs`, `&write`, `&verify`, `echo` and `time`. Any other command stops the script with an error before a pass runs.
+
+`&verify` checks the design against the file `&read` loaded, so Yosys can keep `abc9.verify` at its default. Unlike ABC, abc-rust exits non-zero when the verdict is not "Networks are equivalent.". Combinational checking ends undecided only when a SAT call exceeds `-C` conflicts (default 1000). `-s` proves sequential equivalence by signal correspondence with 1, 2 and 4 frames and reports undecided when that induction is too weak. ABC's interpolation, reachability and PDR stages are not ported. `-y` writes the object ID mapping that Yosys main reads from the `y` section of `output.aig`.
 
 Each pass follows the ABC source at commit `4161992`. `docs/architecture.md` lists the ABC functions behind each module. Against yosys-abc from Yosys 0.68, `&if` gives identical LUT, level and edge counts on all 18 fixtures in `docs/qor/phase1.md`. Over the full abc9 script, `docs/qor/full_flow.md` marks 10 of 171 per-pass rows as different. The cause is batsat replacing ABC's bsat in `&dch` and `&mfs`.
 
@@ -17,7 +19,6 @@ The `fpga` module and the additions listed under "FPGA synthesis" in `docs/archi
 ```sh
 cargo build --release
 yosys -p 'read_verilog design.v; synth -flatten -noabc;
-          scratchpad -set abc9.verify 0;
           abc9 -lut 6 -exe target/release/abc-rust'
 ```
 
@@ -26,7 +27,6 @@ For a vendor flow, set the executable through the scratchpad:
 ```sh
 yosys -p 'read_verilog design.v;
           scratchpad -set abc9.exe target/release/abc-rust;
-          scratchpad -set abc9.verify 0;
           synth_xilinx -flatten -abc9 -dff'
 ```
 

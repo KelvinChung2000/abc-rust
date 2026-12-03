@@ -4,12 +4,15 @@
 //! and whose inputs are the last Tim POs.
 
 pub(crate) mod dup;
+pub mod obj_id_map;
 pub(crate) mod sweep;
 
 use thiserror::Error;
 
 use crate::aig::{Aig, Node};
 use crate::tim::TimingManager;
+
+pub use obj_id_map::{ObjIdMap, SpecLit};
 
 /// A flop's clock-domain class from the XAIG `r` section (`vRegClasses`, 1-based). Flops merge
 /// only within one non-zero domain; domain 0 marks a flop that must not be merged.

@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::aig::dup::{copy_lit, start_values};
 use crate::aig::strash::strash_and_cleanup;
 use crate::aig::{Aig, Lit, Node, Var};
-use crate::design::{ClockDomain, Design, DesignError, FlopInit};
+use crate::design::{ClockDomain, Design, DesignError, FlopInit, ObjIdMap, SpecLit};
 use crate::io::BoxLibrary;
 use crate::map::{Lut, LutMapping};
 use crate::tim::{TIM_ETERNITY, TimError, TimingManager};
@@ -21,6 +21,10 @@ pub struct Xaig {
     pub design: Design,
     pub mapping: Option<LutMapping>,
     pub model_name: Option<String>,
+    /// The `y` section, rows `0..=M` on the AIGER vars and row `M + 1 + k` on CO `k`.
+    pub obj_id_map: Option<ObjIdMap>,
+    /// The literal of each AIGER var of the file in `design`'s AIG.
+    pub file_lits: Vec<Lit>,
 }
 
 #[derive(Error, Clone, PartialEq, Eq, Debug)]
@@ -82,6 +86,12 @@ pub enum AigerError {
         section: char,
         length: u32,
         available: usize,
+    },
+    #[error("byte {offset}: `y` section length is {length} bytes but 4 * (M + 1 + O) = {expected}")]
+    ObjIdMapLength {
+        offset: usize,
+        length: u32,
+        expected: u64,
     },
     #[error("byte {offset}: section `{section}` appears twice")]
     DuplicateSection { offset: usize, section: char },
@@ -398,7 +408,7 @@ fn flip_init_one(
     aig: &Aig,
     timing: &TimingManager,
     inits: &mut [FlopInit],
-) -> Result<Aig, AigerError> {
+) -> Result<(Aig, Vec<Lit>), AigerError> {
     let reg_boxes: Vec<_> = timing
         .boxes()
         .iter()
@@ -434,7 +444,11 @@ fn flip_init_one(
         flipped.add_co(copy_lit(&values, co).not_cond(flip));
     }
     inits.fill(FlopInit::Zero);
-    Ok(flipped)
+    let file_lits = values
+        .into_iter()
+        .map(|value| value.expect("every var is copied"))
+        .collect();
+    Ok((flipped, file_lits))
 }
 
 fn read_mapping(
@@ -483,6 +497,31 @@ fn read_mapping(
         });
     }
     Ok(LutMapping { luts })
+}
+
+fn read_obj_id_map(
+    payload: &[u8],
+    offset: usize,
+    length: u32,
+    header: &Header,
+) -> Result<ObjIdMap, AigerError> {
+    let num_vars = header.max_var as usize + 1;
+    let expected = 4 * (num_vars as u64 + u64::from(header.outputs));
+    if u64::from(length) != expected {
+        return Err(AigerError::ObjIdMapLength {
+            offset,
+            length,
+            expected,
+        });
+    }
+    let mut rows: Vec<Option<SpecLit>> = payload
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&word| SpecLit::from_raw(u32::from_ne_bytes(word)))
+        .collect();
+    let cos = rows.split_off(num_vars);
+    Ok(ObjIdMap { vars: rows, cos })
 }
 
 /// Port of Gia_AigerReadFromMemory (giaAiger.c) for the sections an XAIG uses, without the
@@ -552,12 +591,13 @@ pub fn read_xaig(bytes: &[u8], library: Option<&BoxLibrary>) -> Result<Xaig, Aig
     let mut reg_inits = None;
     let mut mapping = None;
     let mut model_name = None;
+    let mut obj_id_map = None;
     while let Some(letter) = cur.peek() {
         let offset = cur.pos;
         let section = char::from(letter);
         if !matches!(
             letter,
-            b'a' | b'h' | b'i' | b'm' | b'n' | b'o' | b'r' | b's'
+            b'a' | b'h' | b'i' | b'm' | b'n' | b'o' | b'r' | b's' | b'y'
         ) {
             // Anything else starts the free comment text that ends the file.
             break;
@@ -584,6 +624,7 @@ pub fn read_xaig(bytes: &[u8], library: Option<&BoxLibrary>) -> Result<Xaig, Aig
             b'o' => requireds.is_none(),
             b'r' => reg_classes.is_none(),
             b's' => reg_inits.is_none(),
+            b'y' => obj_id_map.is_none(),
             _ => unreachable!("section letters are filtered above"),
         };
         if !first {
@@ -629,6 +670,7 @@ pub fn read_xaig(bytes: &[u8], library: Option<&BoxLibrary>) -> Result<Xaig, Aig
                     .collect::<Result<Vec<_>, _>>()?;
                 reg_inits = Some(inits);
             }
+            b'y' => obj_id_map = Some(read_obj_id_map(payload, offset, length, &header)?),
             _ => unreachable!("section letters are filtered above"),
         }
     }
@@ -681,6 +723,9 @@ pub fn read_xaig(bytes: &[u8], library: Option<&BoxLibrary>) -> Result<Xaig, Aig
                 .map_err(|source| AigerError::Hierarchy { offset, source })
         })
         .transpose()?;
+    let mut file_lits: Vec<Lit> = (0..aig.num_vars())
+        .map(|index| Lit::new(Var::from_index(index), false))
+        .collect();
     let reg_box_num = reg_classes.as_ref().map_or(0, Vec::len);
     if let Some(timing) = &timing
         && let Some(inits) = reg_inits.as_mut()
@@ -689,13 +734,15 @@ pub fn read_xaig(bytes: &[u8], library: Option<&BoxLibrary>) -> Result<Xaig, Aig
         && inits.contains(&FlopInit::One)
     {
         // A count mismatch, where ABC asserts, is left to Design::new.
-        aig = flip_init_one(&aig, timing, inits)?;
+        (aig, file_lits) = flip_init_one(&aig, timing, inits)?;
     }
     let design = Design::new(aig, timing, box_aig, reg_classes, reg_inits)?;
     Ok(Xaig {
         design,
         mapping,
         model_name,
+        obj_id_map,
+        file_lits,
     })
 }
 
@@ -761,11 +808,17 @@ fn aiger_body(aig: &Aig) -> (Vec<u8>, Vec<u32>) {
 /// Writes binary AIGER in the form Yosys `read_aiger -xaiger` accepts, with the sections of
 /// Gia_AigerWriteS (giaAiger.c) in its order: the box AIG (`a`), the PI arrivals (`i`) when one
 /// is non-zero, the PO required times (`o`, `TIM_ETERNITY` as -1) when one is finite, the
-/// hierarchy (`h`), the mapping (`m`), and the flop classes and inits (`r`, `s`).
+/// hierarchy (`h`), the mapping (`m`), the flop classes and inits (`r`, `s`) and the object ID
+/// mapping (`y`).
 ///
 /// # Panics
-/// If a LUT names `Var::CONST`; [`LutMapping::validate`] rules this out.
-pub fn write_mapped_aiger(design: &Design, mapping: &LutMapping) -> Vec<u8> {
+/// If a LUT names `Var::CONST`, which [`LutMapping::validate`] rules out, or `obj_id_map` does
+/// not cover the vars and COs of the design.
+pub fn write_mapped_aiger(
+    design: &Design,
+    mapping: &LutMapping,
+    obj_id_map: Option<&ObjIdMap>,
+) -> Vec<u8> {
     let (mut out, renumber) = aiger_body(design.aig());
     out.push(b'c');
     if let Some(box_aig) = design.box_aig() {
@@ -820,7 +873,29 @@ pub fn write_mapped_aiger(design: &Design, mapping: &LutMapping) -> Vec<u8> {
         let words: Vec<u32> = inits.iter().map(|i| i.raw()).collect();
         push_section(&mut out, b's', &register_payload(&words));
     }
+    if let Some(map) = obj_id_map {
+        push_section(
+            &mut out,
+            b'y',
+            &obj_id_map_payload(design.aig(), &renumber, map),
+        );
+    }
     out
+}
+
+fn obj_id_map_payload(aig: &Aig, renumber: &[u32], map: &ObjIdMap) -> Vec<u8> {
+    assert_eq!(map.vars.len(), aig.num_vars(), "one `y` row per var");
+    assert_eq!(map.cos.len(), aig.cos().len(), "one `y` row per CO");
+    let mut rows = vec![SpecLit::NONE_RAW; aig.num_vars()];
+    for (var, entry) in map.vars.iter().enumerate() {
+        rows[renumber[var] as usize] = entry.map_or(SpecLit::NONE_RAW, SpecLit::raw);
+    }
+    rows.extend(
+        map.cos
+            .iter()
+            .map(|entry| entry.map_or(SpecLit::NONE_RAW, SpecLit::raw)),
+    );
+    rows.into_iter().flat_map(u32::to_ne_bytes).collect()
 }
 
 fn push_section(out: &mut Vec<u8>, letter: u8, payload: &[u8]) {

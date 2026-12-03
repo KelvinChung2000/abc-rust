@@ -3,7 +3,7 @@
 //! Commands are separated by `;` and newlines outside double quotes, tokens by whitespace,
 //! and a double-quoted token loses its quotes. `echo` keeps the raw rest of its command.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
 use thiserror::Error;
@@ -12,14 +12,13 @@ use crate::map::MapLutParams;
 use crate::opt::sfm::MfsParams;
 use crate::proof::dch::DchParams;
 use crate::proof::scorr::CorrParams;
+use crate::proof::verify::{VerifyMode, VerifyParams};
 use crate::script::command::Command;
 
 #[derive(Error, Clone, PartialEq, Eq, Debug)]
 pub enum ScriptError {
-    #[error("`{name}` is not implemented; it arrives in phase {phase}")]
-    UnsupportedCommand { name: String, phase: u8 },
     #[error(
-        "`{name}` is not an ABC command abc-rust knows; supported are echo, time, read_lut, read_box, &read, &ps, &scorr, &sweep, &dc2, &dch, &if, &mfs, &write"
+        "`{name}` is not an ABC command abc-rust knows; supported are echo, time, read_lut, read_box, &read, &ps, &scorr, &sweep, &dc2, &dch, &if, &mfs, &write, &verify"
     )]
     UnknownCommand { name: String },
     #[error("`{command}` does not support flag `{flag}`")]
@@ -40,6 +39,12 @@ pub enum ScriptError {
     },
     #[error("`{command}` flag `{flag}` must be positive")]
     ZeroValue { command: String, flag: String },
+    #[error("`{command}` flags `{first}` and `{second}` cannot be combined")]
+    ConflictingFlags {
+        command: String,
+        first: String,
+        second: String,
+    },
     #[error("unterminated double quote in `{statement}`")]
     UnterminatedQuote { statement: String },
 }
@@ -374,6 +379,50 @@ fn parse_write(args: &[String]) -> Result<PathBuf, ScriptError> {
     single_path(NAME, &positional)
 }
 
+/// Abc_CommandAbc9Verify (abcCec.c) option parsing.
+fn parse_verify(args: &[String]) -> Result<Command, ScriptError> {
+    const NAME: &str = "&verify";
+    let mut params = VerifyParams::default();
+    let mut sequential = false;
+    let mut obj_id_map = false;
+    let mut spec = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-C" => {
+                params.conflict_limit = NonZeroU32::new(flag_value(NAME, arg, &mut args)?)
+                    .ok_or_else(|| ScriptError::ZeroValue {
+                        command: NAME.to_owned(),
+                        flag: arg.clone(),
+                    })?;
+            }
+            "-s" => sequential = !sequential,
+            "-y" => obj_id_map = !obj_id_map,
+            "-v" => {}
+            flag if flag.starts_with('-') => return Err(reject_flag(NAME, flag)),
+            path if spec.is_none() => spec = Some(PathBuf::from(path)),
+            extra => {
+                return Err(ScriptError::UnexpectedArgument {
+                    command: NAME.to_owned(),
+                    argument: extra.to_owned(),
+                });
+            }
+        }
+    }
+    params.mode = match (sequential, obj_id_map) {
+        (true, true) => {
+            return Err(ScriptError::ConflictingFlags {
+                command: NAME.to_owned(),
+                first: "-s".to_owned(),
+                second: "-y".to_owned(),
+            });
+        }
+        (true, false) => VerifyMode::Sequential,
+        (false, obj_id_map) => VerifyMode::Combinational { obj_id_map },
+    };
+    Ok(Command::Verify { params, spec })
+}
+
 fn parse_statement(statement: &str) -> Result<Command, ScriptError> {
     if let Some(rest) = statement.strip_prefix("echo")
         && (rest.is_empty() || rest.starts_with(char::is_whitespace))
@@ -385,10 +434,6 @@ fn parse_statement(statement: &str) -> Result<Command, ScriptError> {
         .split_first()
         .expect("empty statements are filtered out");
     let name = name.as_str();
-    let unsupported = |phase| ScriptError::UnsupportedCommand {
-        name: name.to_owned(),
-        phase,
-    };
     match name {
         "time" => no_args(name, args).map(|()| Command::Time),
         "read_lut" => single_path(name, args).map(Command::ReadLut),
@@ -417,7 +462,7 @@ fn parse_statement(statement: &str) -> Result<Command, ScriptError> {
         "&write" => parse_write(args).map(Command::WriteAiger),
         "&dc2" => parse_dc2(args),
         "&dch" => parse_dch(args),
-        "&verify" => Err(unsupported(3)),
+        "&verify" => parse_verify(args),
         _ => Err(ScriptError::UnknownCommand {
             name: name.to_owned(),
         }),
@@ -437,7 +482,6 @@ mod tests {
     #[case("&if -W 300 -D 2000 -v", Ok(MapLutParams { wire_delay: 300.0, delay_target: Some(2000.0), ..MapLutParams::default() }))]
     #[case("&if -R 10", Err(ScriptError::UnsupportedFlag { command: "&if".into(), flag: "-R".into() }))]
     #[case("&if -a", Err(ScriptError::UnsupportedFlag { command: "&if".into(), flag: "-a".into() }))]
-    #[case("&verify", Err(ScriptError::UnsupportedCommand { name: "&verify".into(), phase: 3 }))]
     #[case("strash", Err(ScriptError::UnknownCommand { name: "strash".into() }))]
     fn if_and_unsupported_cases(
         #[case] text: &str,
@@ -491,6 +535,33 @@ mod tests {
     #[case("&mfs -l", Err(ScriptError::UnsupportedFlag { command: "&mfs".into(), flag: "-l".into() }))]
     #[case("&mfs -e", Err(ScriptError::UnsupportedFlag { command: "&mfs".into(), flag: "-e".into() }))]
     fn scorr_and_mfs_cases(#[case] text: &str, #[case] expected: Result<Command, ScriptError>) {
+        assert_eq!(
+            parse_abc_script(text),
+            expected.map(|command| vec![command])
+        );
+    }
+
+    fn verify(mode: VerifyMode, conflict_limit: u32, spec: Option<&str>) -> Command {
+        Command::Verify {
+            params: VerifyParams {
+                mode,
+                conflict_limit: NonZeroU32::new(conflict_limit).unwrap(),
+            },
+            spec: spec.map(PathBuf::from),
+        }
+    }
+
+    #[rstest]
+    #[case("&verify", Ok(verify(VerifyMode::Combinational { obj_id_map: false }, 1000, None)))]
+    #[case("&verify -s -v", Ok(verify(VerifyMode::Sequential, 1000, None)))]
+    #[case("&verify -y -C 50 spec.xaig", Ok(verify(VerifyMode::Combinational { obj_id_map: true }, 50, Some("spec.xaig"))))]
+    #[case("&verify -y -y", Ok(verify(VerifyMode::Combinational { obj_id_map: false }, 1000, None)))]
+    #[case("&verify -s -y", Err(ScriptError::ConflictingFlags { command: "&verify".into(), first: "-s".into(), second: "-y".into() }))]
+    #[case("&verify -d", Err(ScriptError::UnsupportedFlag { command: "&verify".into(), flag: "-d".into() }))]
+    #[case("&verify -T 10", Err(ScriptError::UnsupportedFlag { command: "&verify".into(), flag: "-T".into() }))]
+    #[case("&verify -C 0", Err(ScriptError::ZeroValue { command: "&verify".into(), flag: "-C".into() }))]
+    #[case("&verify a b", Err(ScriptError::UnexpectedArgument { command: "&verify".into(), argument: "b".into() }))]
+    fn verify_cases(#[case] text: &str, #[case] expected: Result<Command, ScriptError>) {
         assert_eq!(
             parse_abc_script(text),
             expected.map(|command| vec![command])

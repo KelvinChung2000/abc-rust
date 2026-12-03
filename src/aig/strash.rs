@@ -5,7 +5,7 @@
 
 use rustc_hash::FxHashMap;
 
-use super::dup::{cleanup, copy_lit, has_dangling};
+use super::dup::{cleanup, cleanup_remap, copy_lit, has_dangling};
 use super::{Aig, Lit, Node, Var};
 
 /// An [`Aig`] under construction with a strash table (`Gia_ManHashAlloc`).
@@ -74,6 +74,12 @@ impl Strash {
 /// AND in var order, CIs kept in place), followed by the Gia_ManCleanup it runs when
 /// Gia_ManHasDangling finds ANDs without fanout.
 pub fn strash_and_cleanup(aig: &Aig) -> Aig {
+    strash_and_cleanup_with_copies(aig).0
+}
+
+/// [`strash_and_cleanup`] with the copy of each var of `aig` (`vFileIds`), `None` where the
+/// cleanup removed it.
+pub fn strash_and_cleanup_with_copies(aig: &Aig) -> (Aig, Vec<Option<Lit>>) {
     let mut hashed = Strash::new();
     let mut copy: Vec<Option<Lit>> = vec![None; aig.num_vars()];
     copy[Var::CONST.index()] = Some(Lit::FALSE);
@@ -92,9 +98,11 @@ pub fn strash_and_cleanup(aig: &Aig) -> Aig {
     }
     let hashed = hashed.into_aig();
     if has_dangling(&hashed) {
-        cleanup(&hashed).0
+        let (cleaned, later) = cleanup(&hashed);
+        cleanup_remap(&mut copy, &later);
+        (cleaned, copy)
     } else {
-        hashed
+        (hashed, copy)
     }
 }
 

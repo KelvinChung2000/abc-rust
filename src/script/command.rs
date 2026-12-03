@@ -6,6 +6,7 @@ use crate::map::MapLutParams;
 use crate::opt::sfm::MfsParams;
 use crate::proof::dch::DchParams;
 use crate::proof::scorr::CorrParams;
+use crate::proof::verify::VerifyParams;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
@@ -37,4 +38,9 @@ pub enum Command {
     /// `&mfs`: SAT-based resubstitution of the LUT mapping.
     Mfs(MfsParams),
     WriteAiger(PathBuf),
+    /// `&verify`: equivalence with `spec`, or with the file `&read` loaded when it is `None`.
+    Verify {
+        params: VerifyParams,
+        spec: Option<PathBuf>,
+    },
 }

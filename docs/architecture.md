@@ -19,9 +19,9 @@ The FPGA synthesis modules in the section of that name are not ports and carry n
 
 | Module | Contents | ABC sources |
 |---|---|---|
-| `io::aiger` | `read_xaig` reads the AIG and the sections `a`, `h`, `i`, `o`, `r`, `s`, `m`, `n` into an `Xaig { design, mapping, model_name }`, including the init-1 transformation. `write_mapped_aiger` writes the AIG, `a`, `i`, `o`, `h`, `m`, `r`, `s` in Gia_AigerWriteS order | giaAiger.c; Yosys backends/aiger/xaiger.cc, frontends/aiger/aigerparse.cc |
+| `io::aiger` | `read_xaig` reads the AIG and the sections `a`, `h`, `i`, `o`, `r`, `s`, `m`, `n`, `y` into an `Xaig { design, mapping, model_name, obj_id_map, file_lits }`, including the init-1 transformation. `write_mapped_aiger` writes the AIG, `a`, `i`, `o`, `h`, `m`, `r`, `s`, `y` in Gia_AigerWriteS order | giaAiger.c; Yosys backends/aiger/xaiger.cc, frontends/aiger/aigerparse.cc |
 | `io::lut_library`, `io::box_library` | `read_lut` and `read_box` libraries | ifLibLut.c, ifLibBox.c |
-| `script` | The ABC command-line subset (`read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep`, `&dc2`, `&dch`, `&if`, `&mfs`, `&write`, `echo`, `time`) and the `Session` that runs it | abc.c (command option parsing) |
+| `script` | The ABC command-line subset (`read_lut`, `read_box`, `&read`, `&ps`, `&scorr`, `&sweep`, `&dc2`, `&dch`, `&if`, `&mfs`, `&write`, `&verify`, `echo`, `time`) and the `Session` that runs it | abc.c (command option parsing) |
 | `bin/qor_report` | Runs yosys-abc and abc-rust on the fixtures and tabulates LUTs, levels and edges after `&if` (`phase1`), or with `full-flow` the counts after every pass of the abc9 script (`full_flow`); `fixture` discovers fixtures and runs the tools | none |
 
 ## Passes
@@ -34,6 +34,7 @@ The FPGA synthesis modules in the section of that name are not ports and carry n
 | `proof::csat` | `cbs`, `tas` circuit SAT | used by `&scorr` | giaCSat.c, giaCTas.c |
 | `opt::sweep` | `sweep` | `&sweep` | giaSweep.c |
 | `proof::scorr` | `scorr` | `&scorr` | cecCorr.c, cecClass.c, cecSeq.c, cecSolve.c, cecMan.c |
+| `proof::verify` | `verify_with_boxes` | `&verify` | giaTim.c (Gia_ManVerifyWithBoxes, Gia_ManVerifyFindNameMapping), timMan.c (Tim_ManAlignTwo), cecCec.c, fraSec.c (induction stage only) |
 | `opt::sfm` | `mfs` | `&mfs` | sfmCore.c, sfmNtk.c, sfmWin.c, sfmSat.c, sfmCnf.c, giaMfs.c |
 | `map` | `map_luts`, `map_network` | `&if` | ifCore.c, ifMap.c, ifCut.c, ifReduce.c, ifTime.c, ifTruth.c, ifMan.c, ifUtil.c, giaIf.c |
 
@@ -130,8 +131,9 @@ with strashing.
   LUTs, edges and levels after the full script with `&mfs` against ABC built at 4161992, including
   the boxed `picorv32_xilinx` script and its `&ps` box counts.
 - `tests/yosys_e2e.rs`: Yosys `abc9 -exe abc-rust` flows checked with `equiv_opt` (the picorv32
-  run is `--ignored`), and `synth_xilinx -flatten -abc9 -dff` with abc-rust checked by yosys-abc
-  `&verify -s` through the boxes.
+  run is `--ignored`), the default `abc9.verify` flows (`abc9 -lut`, `synth_xilinx -abc9` and
+  `-abc9 -dff`) checked by abc-rust's `&verify` and by yosys-abc's, and tampered outputs and specs
+  that `&verify` must reject.
 - `tests/fpga_synth.rs`: `resub_aig`, `lutpack` and `synthesize` on the fixtures, each result
   proved equivalent to its input by SAT, and the fracturable and feedback-round variants.
 - `qor-report` compares LUTs, levels and edges against yosys-abc on the `*_k*` fixtures that

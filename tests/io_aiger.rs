@@ -112,6 +112,15 @@ fn mutate(which: &str, value: u32) -> Vec<u8> {
             fields[3] = value.to_string();
             bytes.splice(..line_end, fields.join(" ").into_bytes());
         }
+        "y_length" => {
+            let at = h_offset(&bytes);
+            let section = [
+                b"y".as_slice(),
+                &value.to_be_bytes(),
+                &vec![0xff; value as usize],
+            ];
+            bytes.splice(at..at, section.concat());
+        }
         other => panic!("unknown mutation {other}"),
     }
     bytes
@@ -121,6 +130,7 @@ fn mutate(which: &str, value: u32) -> Vec<u8> {
 #[case::arrival_length("i", 12, &["`i`", "12", "16"])]
 #[case::boxes("h_boxnum", 1, &["`h`", "boxNum = 1", "boxNum = 0"])]
 #[case::latches("header_l", 1, &["header", "L = 1", "L = 0"])]
+#[case::obj_id_map_length("y_length", 8, &["`y`", "8 bytes", "= 72"])]
 fn rejects_malformed(#[case] which: &str, #[case] value: u32, #[case] expected: &[&str]) {
     let message = read_xaig(&mutate(which, value), None)
         .unwrap_err()
@@ -140,7 +150,7 @@ fn rejects_malformed(#[case] which: &str, #[case] value: u32, #[case] expected: 
 fn round_trips_abc_output(#[case] design: &str, #[case] k: usize) {
     let abc = read_xaig(&fixture_bytes(design, k, "abc_output.aig"), None).unwrap();
     let mapping = abc.mapping.clone().unwrap();
-    let bytes = write_mapped_aiger(&abc.design, &mapping);
+    let bytes = write_mapped_aiger(&abc.design, &mapping, None);
     let back = read_xaig(&bytes, None).unwrap();
     assert_eq!(back.design.aig().cos(), abc.design.aig().cos());
     assert_eq!(back.mapping.unwrap().luts.len(), mapping.luts.len());
@@ -161,7 +171,7 @@ fn writer_orders_fanins_and_renumbers() {
             leaves: vec![a.var()],
         }],
     };
-    let back = read_xaig(&write_mapped_aiger(&design, &mapping), None).unwrap();
+    let back = read_xaig(&write_mapped_aiger(&design, &mapping, None), None).unwrap();
     assert_eq!(
         back.design.aig().cis(),
         &[Var::from_index(1), Var::from_index(2)]

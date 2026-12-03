@@ -8,8 +8,8 @@ use thiserror::Error;
 
 use crate::aig::Aig;
 use crate::aig::choice::{ChoiceAig, ChoiceError};
-use crate::aig::strash::strash_and_cleanup;
-use crate::design::{Design, DesignError};
+use crate::aig::strash::{strash_and_cleanup, strash_and_cleanup_with_copies};
+use crate::design::{Design, DesignError, ObjIdMap};
 use crate::io::{AigerError, BoxLibrary, LibraryError, LutLibrary, read_xaig, write_mapped_aiger};
 use crate::map::{
     LutMapping, MapError, MapInput, MappedNetwork, MappingError, Network, TimingManager,
@@ -20,6 +20,7 @@ use crate::opt::sfm::{MfsError, MfsOutput, mfs};
 use crate::opt::sweep::{SweepError, sweep};
 use crate::proof::dch::{self, DchError};
 use crate::proof::scorr::{ScorrError, ScorrOutcome, scorr};
+use crate::proof::verify::{Spec, VerifyError, VerifyParams, verify_with_boxes};
 use crate::sat::BatSat;
 use crate::script::command::Command;
 
@@ -76,6 +77,13 @@ pub enum SessionError {
         path.display()
     )]
     MappedInputNotStrashed { path: PathBuf, ands: usize },
+    #[error(
+        "{}: strashing removes {ands} ANDs and the file carries a `y` object ID mapping indexed by them; write the input strashed",
+        path.display()
+    )]
+    ObjIdMapInputNotStrashed { path: PathBuf, ands: usize },
+    #[error("&verify failed: {0}")]
+    Verify(#[from] VerifyError),
     #[error("no design is loaded; run `&read <file>` first")]
     NoDesign,
     #[error("no LUT library is loaded; run `read_lut <file>` first")]
@@ -96,6 +104,8 @@ pub struct Session {
     /// the AIG drops them.
     choices: Option<ChoiceAig>,
     mapping: Option<LutMapping>,
+    spec_path: Option<PathBuf>,
+    obj_id_map: Option<ObjIdMap>,
     written: Vec<PathBuf>,
 }
 
@@ -128,6 +138,8 @@ impl Session {
             design: None,
             choices: None,
             mapping: None,
+            spec_path: None,
+            obj_id_map: None,
             written: Vec::new(),
         }
     }
@@ -143,6 +155,7 @@ impl Session {
         self.design = Some(design);
         self.choices = None;
         self.mapping = None;
+        self.obj_id_map = None;
         Ok(())
     }
 
@@ -204,10 +217,17 @@ impl Session {
                 // Yosys's LUT reader cannot evaluate.
                 let hashed = strash_and_cleanup(design.aig());
                 if hashed.num_ands() != design.aig().num_ands() {
+                    let ands = design.aig().num_ands() - hashed.num_ands();
                     if xaig.mapping.is_some() {
                         return Err(SessionError::MappedInputNotStrashed {
                             path: path.clone(),
-                            ands: design.aig().num_ands() - hashed.num_ands(),
+                            ands,
+                        });
+                    }
+                    if xaig.obj_id_map.is_some() {
+                        return Err(SessionError::ObjIdMapInputNotStrashed {
+                            path: path.clone(),
+                            ands,
                         });
                     }
                     design = design
@@ -215,8 +235,10 @@ impl Session {
                         .expect("strashing keeps the CIs and COs");
                 }
                 self.mapping = xaig.mapping;
+                self.obj_id_map = xaig.obj_id_map;
                 self.choices = None;
                 self.design = Some(design);
+                self.spec_path = Some(path.clone());
                 Ok(())
             }
             Command::PrintStats { mapping: false } => {
@@ -275,6 +297,7 @@ impl Session {
                     self.design = Some(*swept);
                     self.choices = None;
                     self.mapping = None;
+                    self.obj_id_map = None;
                     Ok(())
                 }
             },
@@ -284,6 +307,7 @@ impl Session {
                 // Abc_FrameUpdateGia replaces the AIG and with it the choices and the mapping.
                 self.choices = None;
                 self.mapping = None;
+                self.obj_id_map = None;
                 Ok(())
             }
             Command::Dc2 { update_level } => {
@@ -354,6 +378,7 @@ impl Session {
                 self.design = Some(design);
                 self.choices = None;
                 self.mapping = Some(mapping);
+                self.obj_id_map = None;
                 Ok(())
             }
             Command::WriteAiger(path) => {
@@ -364,7 +389,7 @@ impl Session {
                     .as_ref()
                     .ok_or(SessionError::NoLutLibrary)?;
                 mapping.validate(design.aig(), library.max_lut_size())?;
-                let bytes = write_mapped_aiger(design, mapping);
+                let bytes = write_mapped_aiger(design, mapping, self.obj_id_map.as_ref());
                 let io_error = |source| SessionError::Io {
                     path: path.clone(),
                     source,
@@ -379,7 +404,55 @@ impl Session {
                 self.written.push(path.clone());
                 Ok(())
             }
+            Command::Verify { params, spec } => self.run_verify(params, spec.as_deref(), out),
         }
+    }
+
+    /// Port of Abc_CommandAbc9Verify (abcCec.c) after option parsing.
+    fn run_verify(
+        &mut self,
+        params: &VerifyParams,
+        spec_file: Option<&Path>,
+        out: &mut dyn Write,
+    ) -> Result<(), SessionError> {
+        let design = self.design()?;
+        if let Some(path) = spec_file {
+            writeln!(out, "Taking spec from file \"{}\".", path.display())
+                .map_err(SessionError::Output)?;
+        }
+        let path = spec_file
+            .or(self.spec_path.as_deref())
+            .expect("a loaded design has the path it was read from");
+        let spec = self.read_spec(path)?;
+        let obj_id_map = verify_with_boxes(design, &spec, params)?;
+        writeln!(out, "Networks are equivalent.").map_err(SessionError::Output)?;
+        if obj_id_map.is_some() {
+            self.obj_id_map = obj_id_map;
+        }
+        Ok(())
+    }
+
+    fn read_spec(&self, path: &Path) -> Result<Spec, SessionError> {
+        let xaig = read_xaig(&read_file(path)?, self.box_library.as_ref()).map_err(|source| {
+            SessionError::Aiger {
+                path: path.to_owned(),
+                source,
+            }
+        })?;
+        let (hashed, copies) = strash_and_cleanup_with_copies(xaig.design.aig());
+        let file_copies = xaig
+            .file_lits
+            .iter()
+            .map(|lit| copies[lit.var().index()].map(|copy| copy.not_cond(lit.is_complemented())))
+            .collect();
+        let design = xaig
+            .design
+            .with_aig(hashed)
+            .expect("strashing keeps the CIs and COs");
+        Ok(Spec {
+            design,
+            file_copies,
+        })
     }
 
     /// Port of Gia_ManPerformDch (giaAig.c) as Abc_CommandAbc9Dch runs it without `-e`.

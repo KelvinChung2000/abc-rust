@@ -42,7 +42,7 @@ pub fn sweep_with_boxes<E: From<DesignError>>(
         }
         Engine::Comb(compute) => {
             let net = dup_unnormalize(design).map_err(DesignError::from)?;
-            let collapsed = dup_collapse(&net, false)?;
+            let collapsed = dup_collapse(&net, None, false)?;
             let reprs = compute(collapsed.seq.aig())?;
             assert_eq!(
                 reprs.len(),
@@ -55,7 +55,7 @@ pub fn sweep_with_boxes<E: From<DesignError>>(
         }
         Engine::Seq(compute) => {
             let net = dup_unnormalize(design).map_err(DesignError::from)?;
-            let collapsed = dup_collapse(&net, true)?;
+            let collapsed = dup_collapse(&net, None, true)?;
             let classes = compute(&collapsed.seq)?;
             check_classes(&classes, &collapsed.seq);
             let selected = select_reprs(&net, &collapsed, |var| classes.repr_self(var));
@@ -79,7 +79,7 @@ fn sweep_with_boxes_and_domains<E: From<DesignError>>(
         if classes.iter().filter(|&&c| c == domain).count() < 2 {
             continue;
         }
-        let collapsed = dup_collapse(&net, true)?;
+        let collapsed = dup_collapse(&net, None, true)?;
         let equivs = sweep_compute_one_domain_equivs(&collapsed.seq, classes, domain, compute)?;
         let selected = select_reprs(&net, &collapsed, |var| equivs.repr_self(var));
         net = dup_with_boxes(&fraig_reduce(net, &selected), true);
@@ -144,18 +144,7 @@ fn check_sweepable(design: &Design) -> Result<(), DesignError> {
         return Err(DesignError::MissingBoxAig);
     }
     let aig = design.aig();
-    if !is_normalized(aig) {
-        let (position, &ci) = aig
-            .cis()
-            .iter()
-            .enumerate()
-            .find(|&(i, ci)| ci.index() != i + 1)
-            .expect("an unnormalized AIG has a misplaced CI");
-        return Err(DesignError::NotNormalized {
-            position,
-            found: ci.index(),
-        });
-    }
+    check_normalized(aig)?;
     if let Some((box_index, b)) = tim
         .boxes()
         .iter()
@@ -348,4 +337,20 @@ fn fraig_reduce(net: Design, reprs: &[Option<Lit>]) -> Design {
         aig: new.into_aig(),
         ..net
     }
+}
+
+pub(crate) fn check_normalized(aig: &Aig) -> Result<(), DesignError> {
+    if is_normalized(aig) {
+        return Ok(());
+    }
+    let (position, &ci) = aig
+        .cis()
+        .iter()
+        .enumerate()
+        .find(|&(i, ci)| ci.index() != i + 1)
+        .expect("an unnormalized AIG has a misplaced CI");
+    Err(DesignError::NotNormalized {
+        position,
+        found: ci.index(),
+    })
 }

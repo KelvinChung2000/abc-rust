@@ -10,9 +10,8 @@ use thiserror::Error;
 use crate::aig::seq::SeqAig;
 use crate::design::sweep::{Engine, sweep_with_boxes};
 use crate::design::{Design, DesignError};
-use correspondence::correspondence_classes;
 
-pub use correspondence::CorrParams;
+pub use correspondence::{CorrParams, correspondence_classes};
 
 #[derive(Error, Clone, PartialEq, Debug)]
 pub enum ScorrError {

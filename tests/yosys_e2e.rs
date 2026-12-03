@@ -3,7 +3,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::{design, design_path, fixture_dir, require_tool};
+use common::{design, design_path, fixture_dir, manifest_dir, require_tool};
 use rstest::rstest;
 
 const ABC_RUST: &str = env!("CARGO_BIN_EXE_abc-rust");
@@ -49,7 +49,7 @@ fn kept_tmp_dirs(cwd: &Path) -> Vec<PathBuf> {
 fn check_equiv_opt(name: &str, k: usize) {
     let cwd = tempfile::tempdir().unwrap();
     let script = format!(
-        "{}scratchpad -set abc9.verify 0; equiv_opt -assert abc9 -lut {k} -exe {ABC_RUST} -script +&if,-v",
+        "{}equiv_opt -assert abc9 -lut {k} -exe {ABC_RUST} -script +&if,-v",
         synth_prefix(name)
     );
     let output = run_yosys(cwd.path(), &script);
@@ -61,6 +61,10 @@ fn check_equiv_opt(name: &str, k: usize) {
     assert!(
         log.contains("Equivalence successfully proven!"),
         "equiv_opt did not prove {name} K={k}:\n{log}"
+    );
+    assert!(
+        log.contains("ABC: Networks are equivalent."),
+        "abc-rust's &verify did not pass {name} K={k}:\n{log}"
     );
 
     let tmp_dirs = kept_tmp_dirs(cwd.path());
@@ -109,36 +113,43 @@ fn yosys_equiv_opt_picorv32() {
     }
 }
 
+fn yosys_abc_verify(dir: &Path, command: &str) -> String {
+    let verify = Command::new(require_tool("yosys-abc"))
+        .current_dir(dir)
+        .args([
+            "-q",
+            &format!("read_box input.box; &read output.aig; {command}"),
+        ])
+        .output()
+        .expect("yosys-abc starts");
+    log_of(&verify)
+}
+
 /// `synth_xilinx -abc9 -dff` with abc-rust as the ABC executable: boxes, flop boxes, `&scorr`,
-/// `&dc2`, `&dch`, boxed `&if` and `&mfs`. yosys-abc's `&verify -s`, which Yosys appends unless
-/// `abc9.verify` is 0, checks the written `output.aig` against `input.xaig` through the boxes.
+/// `&dc2`, `&dch`, boxed `&if` and `&mfs`. Yosys appends abc-rust's `&verify -s`, and
+/// yosys-abc's `&verify -s` agrees on the written `output.aig` through the boxes.
 #[test]
 fn yosys_xilinx_dff_flow_is_verified() {
     let cwd = tempfile::tempdir().unwrap();
     let script = format!(
         "read_verilog {}; hierarchy -top picorv32; scratchpad -set abc9.nocleanup 1; \
-         scratchpad -set abc9.verify 0; scratchpad -set abc9.exe {ABC_RUST}; \
-         synth_xilinx -flatten -abc9 -dff",
+         scratchpad -set abc9.exe {ABC_RUST}; synth_xilinx -flatten -abc9 -dff",
         design_path("picorv32").display()
     );
     let output = run_yosys(cwd.path(), &script);
     let log = log_of(&output);
     assert!(output.status.success(), "yosys failed:\n{log}");
     assert!(
+        log.contains("ABC: + &verify -s\nABC: Networks are equivalent."),
+        "{log}"
+    );
+    assert!(
         log.contains("ABC: Mapping (K=6) : lut = 990 edge = 3883 lev = 7"),
         "abc-rust's &ps -l differs from ABC 4161992:\n{log}"
     );
     let tmp_dirs = kept_tmp_dirs(cwd.path());
     assert_eq!(tmp_dirs.len(), 1, "expected one abc9 temp directory");
-    let verify = Command::new(require_tool("yosys-abc"))
-        .current_dir(&tmp_dirs[0])
-        .args([
-            "-q",
-            "read_box input.box; &read output.aig; &verify -s input.xaig",
-        ])
-        .output()
-        .expect("yosys-abc starts");
-    let verify_log = log_of(&verify);
+    let verify_log = yosys_abc_verify(&tmp_dirs[0], "&verify -s input.xaig");
     assert!(
         verify_log.contains("Networks are equivalent"),
         "yosys-abc &verify -s disagrees in {}:\n{verify_log}",
@@ -146,22 +157,106 @@ fn yosys_xilinx_dff_flow_is_verified() {
     );
 }
 
-#[test]
-fn unsupported_verify_makes_yosys_fail() {
+#[rstest]
+#[case::lut_flow(format!(
+    "{}abc9 -lut 6 -exe {ABC_RUST} -script +&if,-v",
+    synth_prefix("ctrl")
+))]
+#[case::boxed_xilinx_flow(format!(
+    "read_verilog {}; hierarchy -top picorv32; scratchpad -set abc9.nocleanup 1; \
+     scratchpad -set abc9.exe {ABC_RUST}; synth_xilinx -flatten -abc9",
+    design_path("picorv32").display()
+))]
+fn default_verify_passes(#[case] script: String) {
     let cwd = tempfile::tempdir().unwrap();
-    // abc9.verify keeps its default, so the script ends with &verify, which abc-rust rejects
-    // before running any command.
-    let script = format!(
-        "{}abc9 -lut 6 -exe {ABC_RUST} -script +&if,-v",
-        synth_prefix("ctrl")
-    );
     let output = run_yosys(cwd.path(), &script);
     let log = log_of(&output);
-    assert!(!output.status.success(), "yosys succeeded:\n{log}");
-    assert!(log.contains("ABC: execution of command"), "{log}");
-    for dir in kept_tmp_dirs(cwd.path()) {
-        assert!(!dir.join("output.aig").exists());
+    assert!(output.status.success(), "yosys failed:\n{log}");
+    assert!(
+        log.contains("ABC: + &verify\nABC: Networks are equivalent."),
+        "{log}"
+    );
+    let tmp_dirs = kept_tmp_dirs(cwd.path());
+    assert_eq!(tmp_dirs.len(), 1, "expected one abc9 temp directory");
+    let verify_log = yosys_abc_verify(&tmp_dirs[0], "&verify input.xaig");
+    assert!(
+        verify_log.contains("Networks are equivalent"),
+        "{verify_log}"
+    );
+}
+
+fn flip_co(bytes: &[u8], co: usize) -> Vec<u8> {
+    let mut lines: Vec<Vec<u8>> = bytes.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
+    let literal: u32 = String::from_utf8_lossy(&lines[1 + co]).parse().unwrap();
+    lines[1 + co] = (literal ^ 1).to_string().into_bytes();
+    lines.join(&b'\n')
+}
+
+fn run_abc_rust(cwd: &Path, script: &str) -> Output {
+    let script_path = cwd.join("abc.script");
+    std::fs::write(&script_path, script).unwrap();
+    Command::new(ABC_RUST)
+        .current_dir(cwd)
+        .arg("-s")
+        .arg("-f")
+        .arg(&script_path)
+        .output()
+        .unwrap()
+}
+
+#[rstest]
+#[case("ctrl", 6)]
+#[case("i2c", 6)]
+fn tampered_output_fails_verify(#[case] design: &str, #[case] k: usize) {
+    let cwd = tempfile::tempdir().unwrap();
+    let fixture = fixture_dir(design, k);
+    for name in ["lutdefs.txt", "input.box", "input.xaig"] {
+        std::fs::copy(fixture.join(name), cwd.path().join(name)).unwrap();
     }
+    let map = run_abc_rust(
+        cwd.path(),
+        "read_lut lutdefs.txt; &read input.xaig; &if; &write -n mapped.aig",
+    );
+    assert!(map.status.success(), "{}", log_of(&map));
+    let mapped = std::fs::read(cwd.path().join("mapped.aig")).unwrap();
+    std::fs::write(cwd.path().join("output.aig"), flip_co(&mapped, 0)).unwrap();
+    let output = run_abc_rust(
+        cwd.path(),
+        "read_lut lutdefs.txt; read_box input.box; &read output.aig; &verify input.xaig",
+    );
+    let log = log_of(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert!(log.contains("Networks are NOT EQUIVALENT"), "{log}");
+    let verify_log = yosys_abc_verify(cwd.path(), "&verify input.xaig");
+    assert!(
+        verify_log.contains("Networks are NOT EQUIVALENT"),
+        "{verify_log}"
+    );
+}
+
+#[rstest]
+#[case::black_box_input(0, "Networks are NOT EQUIVALENT: output")]
+#[case::flop_input(
+    5292,
+    "Networks are UNDECIDED: signal correspondence with up to 4 frames"
+)]
+fn tampered_spec_fails_sequential_verify(#[case] co: usize, #[case] verdict: &str) {
+    let cwd = tempfile::tempdir().unwrap();
+    let dir = manifest_dir().join("tests/fixtures/picorv32_xilinx");
+    let spec = std::fs::read(dir.join("input.xaig")).unwrap();
+    std::fs::write(cwd.path().join("spec.xaig"), flip_co(&spec, co)).unwrap();
+    let script = format!(
+        "read_lut {lut}; read_box {boxes}; &read {xaig}; &scorr; &sweep; &dc2; &dch -f -r; \
+         &if -W 300; &mfs; &write -n output.aig; &verify -s spec.xaig",
+        lut = dir.join("input.lut").display(),
+        boxes = dir.join("input.box").display(),
+        xaig = dir.join("input.xaig").display(),
+    );
+    let output = run_abc_rust(cwd.path(), &script);
+    let log = log_of(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert!(log.contains(verdict), "{log}");
+    assert!(!cwd.path().join("output.aig").exists());
 }
 
 #[test]

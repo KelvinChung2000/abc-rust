@@ -174,12 +174,14 @@ pub fn dup_unnormalize(design: &Design) -> Result<Design, BoxOrderError> {
     })
 }
 
-/// The box-free AIG of [`dup_collapse`] and the copy of each var of the unnormalized design in
-/// it (`Gia_ObjValue`), `None` where the copy was swept away.
+/// The box-free AIG of [`dup_collapse`], the copy of each var of the source design in it
+/// (`Gia_ObjValue`), `None` where the copy was swept away, and the collapsed CO of each source
+/// CO, `None` for a white-box input.
 #[derive(Clone, Debug)]
 pub struct Collapsed {
     pub seq: SeqAig,
     pub values: Vec<Option<Lit>>,
+    pub cos: Vec<Option<usize>>,
 }
 
 /// Port of Gia_ManDupCollapse_rec (giaTim.c) without choices: strashes the cone of `root`,
@@ -224,13 +226,18 @@ fn collapse_rec(
     Ok(())
 }
 
-/// Port of Gia_ManDupCollapse (giaTim.c) with `vBoxPres = NULL`: white boxes are replaced by
-/// their box-AIG logic, black boxes become a CO per input and a CI per output. With `seq`
-/// (`fSeq`) the result has one register per register class.
+/// Port of Gia_ManDupCollapse (giaTim.c): white boxes are replaced by their box-AIG logic, black
+/// boxes become a CO per input and a CI per output. A black box that `box_present`
+/// (`vBoxPres`) marks absent has no COs and constant-0 outputs instead. With `seq` (`fSeq`) the
+/// result has one register per register class.
 ///
 /// # Panics
-/// If `net` is not unnormalized, has no timing manager or no box AIG.
-pub fn dup_collapse(net: &Design, seq: bool) -> Result<Collapsed, DesignError> {
+/// If `net` has no timing manager or no box AIG, or a box input reads a later box's output.
+pub fn dup_collapse(
+    net: &Design,
+    box_present: Option<&[bool]>,
+    seq: bool,
+) -> Result<Collapsed, DesignError> {
     let num_regs = if seq { net.reg_box_num() } else { 0 };
     // Gia_ManDupZeroUndc runs for non-zero inits; Yosys `abc9 -dff` passes init-0 flops only.
     if seq
@@ -274,21 +281,29 @@ pub fn dup_collapse(net: &Design, seq: bool) -> Result<Collapsed, DesignError> {
         visited[ci.index()] = true;
     }
     let mut box_values = start_values(box_aig.num_vars());
+    let mut co_copies = vec![None; src.cos().len()];
+    let mut next_co = 0;
     let mut new_pis = 0;
     for (box_index, b) in tim.boxes().iter().enumerate() {
         let mut box_visited = vec![false; box_aig.num_vars()];
         box_visited[Var::CONST.index()] = true;
         let unplaced = |ci| panic!("an input of box {box_index} reads unplaced CI {ci}");
         if b.black {
-            for &co in &src.cos()[b.input_range()] {
+            let skip = box_present.is_some_and(|present| !present[box_index]);
+            for index in b.input_range() {
+                let co = src.cos()[index];
                 collapse_rec(src, co.var(), &mut visited, &mut values, &mut new)
                     .unwrap_or_else(unplaced);
-                new.add_co(copy_lit(&values, co));
+                if !skip {
+                    new.add_co(copy_lit(&values, co));
+                    co_copies[index] = Some(next_co);
+                    next_co += 1;
+                }
             }
             for &ci in &src.cis()[b.output_range()] {
-                values[ci.index()] = Some(new.add_ci());
+                values[ci.index()] = Some(if skip { Lit::FALSE } else { new.add_ci() });
                 visited[ci.index()] = true;
-                new_pis += 1;
+                new_pis += usize::from(!skip);
             }
         } else {
             for (k, &co) in src.cos()[b.input_range()].iter().enumerate() {
@@ -314,10 +329,13 @@ pub fn dup_collapse(net: &Design, seq: bool) -> Result<Collapsed, DesignError> {
             }
         }
     }
-    for &co in &src.cos()[tim.co_num() - tim.po_num()..] {
+    let first_po = tim.co_num() - tim.po_num();
+    for (&co, copy) in src.cos()[first_po..].iter().zip(&mut co_copies[first_po..]) {
         collapse_rec(src, co.var(), &mut visited, &mut values, &mut new)
             .unwrap_or_else(|ci| panic!("a PO reads unplaced CI {ci}"));
         new.add_co(copy_lit(&values, co));
+        *copy = Some(next_co);
+        next_co += 1;
     }
     let (mut collapsed, later) = cleanup(&new.into_aig());
     cleanup_remap(&mut values, &later);
@@ -329,6 +347,7 @@ pub fn dup_collapse(net: &Design, seq: bool) -> Result<Collapsed, DesignError> {
     Ok(Collapsed {
         seq: SeqAig::new(collapsed, num_regs),
         values,
+        cos: co_copies,
     })
 }
 

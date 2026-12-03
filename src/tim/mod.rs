@@ -443,6 +443,26 @@ impl TimingManager {
         self.ci_pin.get(ci).copied().flatten().map(|p| p.index)
     }
 
+    /// Port of Tim_ManAlignTwo (timMan.c): which boxes of `self` survive in `implementation`,
+    /// found through each implementation box's copy. `None` when a copy is missing or out of
+    /// range.
+    ///
+    /// # Panics
+    /// If `implementation` has no fewer boxes than `self`, or two of its boxes share a copy.
+    pub fn align_two(&self, implementation: &TimingManager) -> Option<Vec<bool>> {
+        assert!(
+            self.box_num() > implementation.box_num(),
+            "Tim_ManAlignTwo needs the spec to have more boxes"
+        );
+        let mut present = vec![false; self.box_num()];
+        for b in &implementation.boxes {
+            let copy = b.copy.filter(|&copy| copy < self.box_num())?;
+            assert!(!present[copy], "box {copy} is the copy of two boxes");
+            present[copy] = true;
+        }
+        Some(present)
+    }
+
     /// Port of Tim_ManBlackBoxNum (timMan.c).
     pub fn black_box_num(&self) -> usize {
         self.boxes.iter().filter(|b| b.black).count()
