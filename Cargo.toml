@@ -3,7 +3,12 @@ name = "abc-rust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
-description = "Rust reimplementation of the ABC LUT-mapping path driven by Yosys abc9"
+description = "Rust port of the ABC passes that Yosys abc9 runs, with an FPGA LUT synthesis engine"
+license = "MIT"
+repository = "https://github.com/KelvinChung2000/abc-rust"
+readme = "README.md"
+keywords = ["fpga", "logic-synthesis", "lut-mapping", "aig", "yosys"]
+categories = ["science", "command-line-utilities"]
 autobins = false
 
 [lib]
