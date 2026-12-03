@@ -4,14 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
-  YOSYS_REF: v0.68
-  YOSYS_PREFIX: ${{ github.workspace }}/../yosys-v0.68
+  YOSYS_APT_PACKAGES: bison clang flex gawk iverilog libffi-dev libfl-dev libreadline-dev lld pkg-config tcl-dev zlib1g-dev
 
 jobs:
   lint:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,8 +25,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   msrv:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -34,39 +41,93 @@ jobs:
       - run: cargo check --all-targets
 
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    env:
+      YOSYS_PREFIX: ${{ github.workspace }}/../yosys-install
     steps:
       - uses: actions/checkout@v4
+      - run: |
+          git submodule update --init --checkout --depth 1 third_party/yosys
+          echo "YOSYS_SHA=$(git rev-parse HEAD:third_party/yosys)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y $YOSYS_APT_PACKAGES
 
       - id: yosys-cache
         uses: actions/cache@v4
         with:
           path: ${{ env.YOSYS_PREFIX }}
-          key: yosys-${{ env.YOSYS_REF }}-ubuntu-24.04
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y bison clang flex gawk libffi-dev libfl-dev libreadline-dev lld pkg-config tcl-dev zlib1g-dev
+          key: yosys-${{ env.YOSYS_SHA }}-ubuntu-24.04
       - if: steps.yosys-cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: YosysHQ/yosys
-          ref: ${{ env.YOSYS_REF }}
-          submodules: true
-          path: yosys-src
-      - if: steps.yosys-cache.outputs.cache-hit != 'true'
-        working-directory: yosys-src
+        working-directory: third_party/yosys
         run: |
+          git submodule update --init --depth 1
           cmake -B build . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$YOSYS_PREFIX"
           cmake --build build -j "$(nproc)"
           cmake --install build
       - run: |
           echo "$YOSYS_PREFIX/bin" >> "$GITHUB_PATH"
-          "$YOSYS_PREFIX/bin/yosys" -V | grep -F "git sha1 38e001a"
+          "$YOSYS_PREFIX/bin/yosys" -V | grep -F "git sha1 ${YOSYS_SHA:0:7}"
           test -x "$YOSYS_PREFIX/bin/yosys-abc"
 
       - run: cargo test --release
       - run: cargo test --release --test yosys_e2e -- --ignored yosys_equiv_opt_picorv32
+      - run: >
+          scripts/yosys_upstream_tests.sh
+          --yosys-src third_party/yosys
+          --yosys-bindir "$YOSYS_PREFIX/bin"
+          --abc-rust target/release/abc-rust
+          --expected tests/yosys_upstream
+          --exact
+        env:
+          TMPDIR: ${{ runner.temp }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yosys-upstream-logs
+          path: ${{ runner.temp }}/abc-rust-upstream.*
+
+  yosys-main:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    env:
+      YOSYS_PREFIX: ${{ github.workspace }}/../yosys-main-install
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: YosysHQ/yosys
+          ref: main
+          submodules: true
+          path: yosys-main
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y $YOSYS_APT_PACKAGES
+      - working-directory: yosys-main
+        run: |
+          cmake -B build . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$YOSYS_PREFIX"
+          cmake --build build -j "$(nproc)"
+          cmake --install build
+      - run: cargo build --release
+      - run: >
+          scripts/yosys_upstream_tests.sh
+          --yosys-src yosys-main
+          --yosys-bindir "$YOSYS_PREFIX/bin"
+          --abc-rust target/release/abc-rust
+          --expected tests/yosys_upstream
+        env:
+          TMPDIR: ${{ runner.temp }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yosys-main-logs
+          path: ${{ runner.temp }}/abc-rust-upstream.*
