@@ -34,6 +34,9 @@ pub struct MapLutParams {
     pub preprocess: bool,
     /// `-r` (`fExpRed`): expand-reduce after each round; off whenever the input has choices.
     pub expand_reduce: bool,
+    /// `-a` (`fAreaOnly`): prioritize LUT area from the first round and leave required
+    /// arrival times unconstrained unless `delay_target` or `relax_ratio` is set.
+    pub area_only: bool,
 }
 
 impl Default for MapLutParams {
@@ -49,6 +52,7 @@ impl Default for MapLutParams {
             edge_recovery: true,
             preprocess: true,
             expand_reduce: true,
+            area_only: false,
         }
     }
 }

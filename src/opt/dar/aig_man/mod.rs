@@ -606,7 +606,7 @@ impl AigMan {
     }
 
     /// Fanout ids of `id` in ABC's list order (`Aig_ObjForEachFanout`).
-    fn fanouts_of(&self, id: ObjId) -> Vec<ObjId> {
+    pub(crate) fn fanouts_of(&self, id: ObjId) -> Vec<ObjId> {
         let fanouts = self
             .fanouts
             .as_ref()

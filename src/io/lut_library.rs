@@ -17,10 +17,20 @@ pub struct LutEntry {
     pub pin_delays: PinDelays,
 }
 
+/// Dual-output fracturable cell: two LUTs of at most `max_leaves` inputs share one cell
+/// when their leaf union has at most `max_union` signals; each then costs `paired_area`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PairRule {
+    pub max_leaves: usize,
+    pub max_union: usize,
+    pub paired_area: f32,
+}
+
 /// Entries for LUT sizes `1..=max_lut_size`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct LutLibrary {
     entries: Vec<LutEntry>,
+    pairing: Option<PairRule>,
 }
 
 /// Errors from the LUT and box library readers; `line` is 1-based.
@@ -195,7 +205,153 @@ impl LutLibrary {
         if entries.is_empty() {
             return Err(LibraryError::EmptyLutLibrary { line: last_line });
         }
-        Ok(LutLibrary { entries })
+        Ok(LutLibrary {
+            entries,
+            pairing: None,
+        })
+    }
+
+    /// Builds a LUT library programmatically from entries for sizes `1..=entries.len()`.
+    pub fn from_entries(entries: Vec<LutEntry>) -> Result<LutLibrary, LibraryError> {
+        if entries.is_empty() {
+            return Err(LibraryError::EmptyLutLibrary { line: 1 });
+        }
+        if entries.len() > MAX_CUT_SIZE {
+            return Err(LibraryError::SizeAboveCutCapacity {
+                line: entries.len(),
+                size: entries.len(),
+                max: MAX_CUT_SIZE,
+            });
+        }
+        for (idx, entry) in entries.iter().enumerate() {
+            let size = idx + 1;
+            let line = size;
+            match &entry.pin_delays {
+                PinDelays::Uniform(d) => {
+                    if *d <= 0.0 {
+                        return Err(LibraryError::NonPositiveDelay {
+                            line,
+                            size,
+                            pin: 0,
+                            delay: *d,
+                        });
+                    }
+                }
+                PinDelays::PerPin(delays) => {
+                    if delays.len() != size {
+                        return Err(LibraryError::DelayCount {
+                            line,
+                            size,
+                            count: delays.len(),
+                        });
+                    }
+                    for (pin, &delay) in delays.iter().enumerate() {
+                        if delay <= 0.0 {
+                            return Err(LibraryError::NonPositiveDelay {
+                                line,
+                                size,
+                                pin,
+                                delay,
+                            });
+                        }
+                        if pin > 0 && delays[pin - 1] > delay {
+                            return Err(LibraryError::DecreasingDelay {
+                                line,
+                                size,
+                                pin,
+                                delay,
+                                previous_pin: pin - 1,
+                                previous: delays[pin - 1],
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(LutLibrary {
+            entries,
+            pairing: None,
+        })
+    }
+
+    /// Unit-area, unit-delay library for standard K-LUTs of sizes `1..=max_lut_size`.
+    pub fn uniform(max_lut_size: usize) -> Result<LutLibrary, LibraryError> {
+        let entries = (0..max_lut_size)
+            .map(|_| LutEntry {
+                area: 1.0,
+                pin_delays: PinDelays::Uniform(1.0),
+            })
+            .collect();
+        LutLibrary::from_entries(entries)
+    }
+
+    /// Library for a fracturable LUT of size `max_lut_size` that can fracture into
+    /// sub-LUTs of at most `sub_lut_size` inputs with relative area `sub_lut_area`.
+    pub fn fracturable(
+        max_lut_size: usize,
+        sub_lut_size: usize,
+        sub_lut_area: f32,
+    ) -> Result<LutLibrary, LibraryError> {
+        let entries = (1..=max_lut_size)
+            .map(|size| LutEntry {
+                area: if size <= sub_lut_size {
+                    sub_lut_area
+                } else {
+                    1.0
+                },
+                pin_delays: PinDelays::Uniform(1.0),
+            })
+            .collect();
+        LutLibrary::from_entries(entries)
+    }
+
+    /// Unit-area, unit-delay library whose LUTs of at most `rule.max_leaves` inputs cost
+    /// `rule.paired_area` when the mapper finds a sibling LUT that fits `rule`.
+    ///
+    /// # Panics
+    /// If `rule` admits no pair within `max_lut_size` or `paired_area` is outside `(0, 1]`.
+    pub fn dual_output(max_lut_size: usize, rule: PairRule) -> Result<LutLibrary, LibraryError> {
+        assert!(
+            (1..=max_lut_size).contains(&rule.max_leaves) && rule.max_union >= rule.max_leaves,
+            "pair rule {rule:?} does not fit LUTs of at most {max_lut_size} inputs"
+        );
+        assert!(
+            rule.paired_area > 0.0 && rule.paired_area <= 1.0,
+            "paired area {} must lie in (0, 1]",
+            rule.paired_area
+        );
+        let mut library = LutLibrary::uniform(max_lut_size)?;
+        library.pairing = Some(rule);
+        Ok(library)
+    }
+
+    pub fn pairing(&self) -> Option<PairRule> {
+        self.pairing
+    }
+
+    /// Replaces the delays of every size, keeping areas and the pair rule.
+    /// Fails as [`LutLibrary::from_entries`] does.
+    ///
+    /// # Panics
+    /// If `delays` does not hold one entry per size `1..=max_lut_size()`.
+    pub fn with_pin_delays(self, delays: Vec<PinDelays>) -> Result<LutLibrary, LibraryError> {
+        assert_eq!(
+            delays.len(),
+            self.entries.len(),
+            "one delay entry per LUT size"
+        );
+        let entries = self
+            .entries
+            .into_iter()
+            .zip(delays)
+            .map(|(entry, pin_delays)| LutEntry {
+                area: entry.area,
+                pin_delays,
+            })
+            .collect();
+        let mut library = LutLibrary::from_entries(entries)?;
+        library.pairing = self.pairing;
+        Ok(library)
     }
 
     pub fn max_lut_size(&self) -> usize {
@@ -234,6 +390,30 @@ mod tests {
             .map(|lib| lib.max_lut_size())
             .map_err(|e| e.line());
         assert_eq!(result, expected);
+    }
+
+    const FLUT5: PairRule = PairRule {
+        max_leaves: 4,
+        max_union: 6,
+        paired_area: 0.5,
+    };
+
+    #[rstest]
+    #[case::flut5(4, FLUT5, true)]
+    #[case::leaves_above_lut_size(4, PairRule { max_leaves: 5, ..FLUT5 }, false)]
+    #[case::union_below_leaves(4, PairRule { max_union: 3, ..FLUT5 }, false)]
+    #[case::zero_paired_area(4, PairRule { paired_area: 0.0, ..FLUT5 }, false)]
+    #[case::paired_area_above_one(4, PairRule { paired_area: 1.5, ..FLUT5 }, false)]
+    fn dual_output_rule_cases(
+        #[case] max_lut_size: usize,
+        #[case] rule: PairRule,
+        #[case] accepted: bool,
+    ) {
+        let built = std::panic::catch_unwind(|| {
+            LutLibrary::dual_output(max_lut_size, rule).expect("sizes are within cut capacity")
+        });
+        let pairing = built.ok().map(|library| library.pairing());
+        assert_eq!(pairing, accepted.then_some(Some(rule)));
     }
 
     #[test]

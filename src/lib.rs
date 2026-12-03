@@ -1,5 +1,6 @@
 pub mod aig;
 pub mod design;
+pub mod fpga;
 pub mod io;
 pub mod map;
 pub mod opt;

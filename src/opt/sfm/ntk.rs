@@ -362,6 +362,45 @@ impl Network {
         self.cnfs[node.index()] = truth_to_cnf(truth, self.fanin_count(node));
     }
 
+    /// Replaces fanin `f` of `node` by zero, one, or multiple `new_fanins`, installs
+    /// `truth` over the resulting fanins and refreshes levels and CNF.
+    pub fn update_multi(&mut self, node: ObjId, f: usize, new_fanins: &[ObjId], truth: &[u64]) {
+        let mut old_fanin = self.fanins(node)[f];
+        let new_arity = self.fanin_count(node) - 1 + new_fanins.len();
+        let n_words = word_count(new_arity);
+        assert!(self.is_node(node), "only nodes are updated");
+        assert!(new_arity <= super::SFM_FANIN_MAX, "too many fanins");
+        assert!(
+            !new_fanins.contains(&old_fanin),
+            "a fanin cannot replace itself"
+        );
+        let truth = &truth[..n_words];
+        if is_const0(truth) || is_const1(truth) {
+            let fanins = self.fanins[node.index()].clone();
+            for &fanin in &fanins {
+                remove_first(&mut self.fanouts[fanin.index()], node);
+                self.delete_obj_rec(fanin);
+            }
+            old_fanin = *fanins.last().expect("the node had fanin f");
+            self.fanins[node.index()].clear();
+        } else {
+            self.remove_fanin(node, old_fanin);
+            for &new in new_fanins {
+                self.add_fanin(node, new);
+            }
+            self.delete_obj_rec(old_fanin);
+        }
+        self.update_level_rec(node);
+        for &new in new_fanins {
+            self.update_level_r_rec(new);
+        }
+        if self.fanout_count(old_fanin) > 0 {
+            self.update_level_r_rec(old_fanin);
+        }
+        self.truths[node.index()] = truth.to_vec();
+        self.cnfs[node.index()] = truth_to_cnf(truth, self.fanin_count(node));
+    }
+
     /// Port of Sfm_NtkDfs (sfmWin.c): objects reachable from the POs in topological order,
     /// visiting each box as one unit. Returns the order and the boxes reached, in visit
     /// order and with repeats.

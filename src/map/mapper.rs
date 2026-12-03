@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::aig::{Aig, Node, Var};
-use crate::io::{LutLibrary, PinDelays};
+use crate::io::{LutLibrary, PairRule, PinDelays};
 use crate::map::cuts::Cut;
 use crate::map::lut_map::{MapLutParams, MapWarning, RoundKind, RoundReport};
 use crate::map::subject::{Step, Subject};
@@ -123,6 +123,7 @@ pub(super) struct Mapper<'a> {
     pub(super) lut_size: usize,
     cuts_max: usize,
     edge: bool,
+    area_only: bool,
     delay_target: Option<f32>,
     relax_ratio: u32,
     /// `DelayTargetNew`, fixed by the first required-time pass when `relax_ratio > 0`.
@@ -136,6 +137,9 @@ pub(super) struct Mapper<'a> {
     pub(super) required: Vec<f32>,
     pub(super) best: Vec<MappedCut>,
     sets: Vec<Vec<MappedCut>>,
+    pairing: Option<PairRule>,
+    /// Per leaf, the mapped LUT roots reading it, from the previous round's mapping.
+    pub(super) siblings: Vec<Vec<Var>>,
     co_arrival: Vec<f32>,
     ci_required: Vec<f32>,
     pub(super) cuts_merged: u64,
@@ -165,7 +169,7 @@ impl<'a> Mapper<'a> {
                 cut: Cut::empty(),
                 delay: 0.0,
                 area: 0.0,
-                edge: 0.0,
+                edge: 0.0
             };
             n
         ];
@@ -181,6 +185,7 @@ impl<'a> Mapper<'a> {
             lut_size: library.max_lut_size(),
             cuts_max: params.cuts_per_node,
             edge: params.edge_recovery,
+            area_only: params.area_only,
             delay_target: params.delay_target,
             relax_ratio: params.relax_ratio,
             delay_target_new: 0.0,
@@ -192,6 +197,8 @@ impl<'a> Mapper<'a> {
             required: vec![FLOAT_LARGE; n],
             best,
             sets: vec![Vec::new(); n],
+            pairing: library.pairing(),
+            siblings: vec![Vec::new(); n],
             co_arrival: vec![0.0; aig.cos().len()],
             ci_required: vec![0.0; aig.cis().len()],
             cuts_merged: 0,
@@ -214,7 +221,9 @@ impl<'a> Mapper<'a> {
     pub(super) fn run(&mut self, params: &MapLutParams) -> Vec<RoundReport> {
         let expand_reduce = params.expand_reduce && !self.subject.has_choices;
         let mut rounds = Vec::new();
-        if params.preprocess {
+        if params.area_only {
+            rounds.push(self.round(Mode::Delay, false, true, Preference::Area));
+        } else if params.preprocess {
             rounds.push(self.round(Mode::Delay, true, true, Preference::Plain));
             self.reset_original_refs();
             rounds.push(self.round(Mode::Delay, true, false, Preference::Fancy));
@@ -272,6 +281,9 @@ impl<'a> Mapper<'a> {
             SortMode::Delay
         };
         self.cuts_merged = 0;
+        if self.pairing.is_some() && mode != Mode::Delay {
+            self.index_siblings();
+        }
         self.best[Var::CONST.index()].delay = -INFINITY;
         let subject = self.subject;
         for &step in &subject.steps {
@@ -311,12 +323,18 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    fn costs(&mut self, cut: &mut MappedCut, mode: Mode) {
+    fn costs(&mut self, root: Var, cut: &mut MappedCut, mode: Mode) {
         cut.area = if mode == Mode::ExactArea {
             self.area_derefed(&cut.cut)
         } else {
             self.area_flow(&cut.cut)
         };
+        if let Some(rule) = self.pairing
+            && mode != Mode::Delay
+            && self.paired(rule, root, &cut.cut)
+        {
+            cut.area -= self.lut.area(cut.cut.len()) - rule.paired_area;
+        }
         if self.edge {
             cut.edge = if mode == Mode::ExactArea {
                 self.edge_derefed(&cut.cut)
@@ -352,7 +370,7 @@ impl<'a> Mapper<'a> {
                     required: self.required[v],
                 });
             }
-            self.costs(&mut best, mode);
+            self.costs(var, &mut best, mode);
             self.best[v] = best;
             if !preprocess || best.cut.len() <= 1 {
                 set.push(best);
@@ -385,7 +403,7 @@ impl<'a> Mapper<'a> {
                     area: 0.0,
                     edge: 0.0,
                 };
-                self.costs(&mut candidate, mode);
+                self.costs(var, &mut candidate, mode);
                 self.sort_insert(&mut set, candidate);
             }
         }
@@ -424,7 +442,7 @@ impl<'a> Mapper<'a> {
                 {
                     continue;
                 }
-                self.costs(&mut candidate, mode);
+                self.costs(var, &mut candidate, mode);
                 self.sort_insert(&mut set, candidate);
             }
             member = equiv[m.index()];
@@ -497,6 +515,9 @@ impl<'a> Mapper<'a> {
             .iter()
             .map(|co| self.best[co.var().index()].delay)
             .fold(-FLOAT_LARGE, |acc, d| if acc < d { d } else { acc });
+        if self.area_only && self.delay_target.is_none() && self.relax_ratio == 0 {
+            return;
+        }
         if self.relax_ratio > 0 && self.delay_target_new == 0.0 {
             self.delay_target_new = (f64::from(self.required_glo)
                 * (100.0 + f64::from(self.relax_ratio))

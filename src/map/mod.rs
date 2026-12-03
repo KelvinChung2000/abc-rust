@@ -1,12 +1,15 @@
 mod cost;
+mod cut_pool;
 mod cuts;
 mod lut_map;
 mod mapper;
 mod mapping;
+mod pairing;
 mod reduce;
 mod subject;
 
 pub use crate::tim::TimingManager;
+pub use cut_pool::{CutPool, CutPoolError, CutPoolParams, MAX_POOL_LEAVES, PoolCut, cut_pool};
 pub use cuts::MAX_CUT_SIZE;
 pub use lut_map::{
     MapError, MapInput, MapLutParams, MapOutcome, MapWarning, MappedNetwork, Network, RoundKind,

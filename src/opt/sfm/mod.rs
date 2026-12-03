@@ -47,6 +47,9 @@ pub struct MfsParams {
     pub area_only: bool,
     /// Keep every box, not only those reachable from the POs (`-b`).
     pub all_boxes: bool,
+    /// When set, allows replacing a single-fanout fanin with up to 2 divisors as long as
+    /// the pivot's fanin count does not exceed `max_lut_size`.
+    pub max_lut_size: Option<usize>,
 }
 
 impl Default for MfsParams {
@@ -62,6 +65,7 @@ impl Default for MfsParams {
             rr_only: false,
             area_only: false,
             all_boxes: false,
+            max_lut_size: None,
         }
     }
 }

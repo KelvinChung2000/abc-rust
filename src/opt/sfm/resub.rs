@@ -118,14 +118,14 @@ fn resub_solve<S: SatSolver>(
         .collect();
     let skip =
         (ntk.is_fixed(removed) && ntk.fanin_count(removed) == 1).then(|| ntk.fanins(removed)[0]);
-    let (new_fanin, truth) = match solver.interpolant(&candidates) {
+    let (new_fanins, truth): (Vec<ObjId>, Vec<u64>) = match solver.interpolant(&candidates) {
         Interpolant::Undecided => return false,
-        Interpolant::Feasible(truth) => (None, truth),
+        Interpolant::Feasible(truth) => (Vec::new(), truth),
         Interpolant::Infeasible => {
             if remove_only || params.rr_only || window.divs.is_empty() {
                 return false;
             }
-            loop {
+            let one_div = loop {
                 let mask = u64::MAX >> (64 - solver.cex_count());
                 let Some(index) = solver
                     .div_cexes()
@@ -133,27 +133,86 @@ fn resub_solve<S: SatSolver>(
                     .zip(&window.divs)
                     .position(|(&sign, &div)| sign == mask && Some(div) != skip)
                 else {
-                    return false;
+                    break None;
                 };
                 let div = window.divs[index];
                 candidates.push(solver.var(div));
                 match solver.interpolant(&candidates) {
                     Interpolant::Undecided => return false,
-                    Interpolant::Feasible(truth) => break (Some(div), truth),
+                    Interpolant::Feasible(truth) => break Some((vec![div], truth)),
                     Interpolant::Infeasible => {}
                 }
                 if solver.cex_count() == 64 {
                     return false;
                 }
                 candidates.pop();
+            };
+            if let Some(found) = one_div {
+                found
+            } else if let Some(max_k) = params.max_lut_size
+                && ntk.fanin_count(node) < max_k
+                && solver.cex_count() < 64
+            {
+                // Try 2-divisor replacement to eliminate the single-fanout fanin `removed`.
+                let mut tries = 0;
+                let div_lim = window.divs.len().min(48);
+                let mut found = None;
+                while tries < 8 && solver.cex_count() < 64 {
+                    let mask = u64::MAX >> (64 - solver.cex_count());
+                    let cexes = solver.div_cexes();
+                    let mut pair = None;
+                    'search: for i in 0..div_lim {
+                        let di = window.divs[i];
+                        if Some(di) == skip || ntk.fanins(node).contains(&di) {
+                            continue;
+                        }
+                        let si = cexes[i];
+                        for j in i + 1..div_lim {
+                            if (si | cexes[j]) == mask {
+                                let dj = window.divs[j];
+                                if Some(dj) != skip && !ntk.fanins(node).contains(&dj) {
+                                    pair = Some((di, dj));
+                                    break 'search;
+                                }
+                            }
+                        }
+                    }
+                    let Some((di, dj)) = pair else {
+                        break;
+                    };
+                    tries += 1;
+                    candidates.push(solver.var(di));
+                    candidates.push(solver.var(dj));
+                    match solver.interpolant(&candidates) {
+                        Interpolant::Undecided => return false,
+                        Interpolant::Feasible(truth) => {
+                            found = Some((vec![di, dj], truth));
+                            break;
+                        }
+                        Interpolant::Infeasible => {
+                            candidates.pop();
+                            candidates.pop();
+                        }
+                    }
+                }
+                match found {
+                    Some(res) => res,
+                    None => return false,
+                }
+            } else {
+                return false;
             }
         }
     };
-    let fanins_before = ntk.fanin_count(node);
-    ntk.update(node, f, new_fanin, &truth);
-    assert!(
-        ntk.fanin_count(node) <= fanins_before,
-        "resubstitution cannot add fanins"
-    );
+    if new_fanins.len() <= 1 {
+        let fanins_before = ntk.fanin_count(node);
+        ntk.update(node, f, new_fanins.first().copied(), &truth);
+        assert!(
+            ntk.fanin_count(node) <= fanins_before,
+            "resubstitution cannot add fanins"
+        );
+    } else {
+        ntk.update_multi(node, f, &new_fanins, &truth);
+    }
     true
 }

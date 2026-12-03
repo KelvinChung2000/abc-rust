@@ -486,7 +486,7 @@ mod tests {
     #[case("&scorr -c", Err(ScriptError::UnsupportedFlag { command: "&scorr".into(), flag: "-c".into() }))]
     #[case("&scorr -S 100", Err(ScriptError::UnsupportedFlag { command: "&scorr".into(), flag: "-S".into() }))]
     #[case("&mfs", Ok(Command::Mfs(MfsParams::default())))]
-    #[case("&mfs -W 2 -F 0 -D 0 -M 300 -L 1 -C 0 -N 10 -d -a -b -v -w", Ok(Command::Mfs(MfsParams { tfo_levels: 2, fanout_max: 0, depth_max: None, window_size_max: Some(300), growth_level: 1, conflict_limit: None, nodes_max: Some(10), rr_only: true, area_only: true, all_boxes: true })))]
+    #[case("&mfs -W 2 -F 0 -D 0 -M 300 -L 1 -C 0 -N 10 -d -a -b -v -w", Ok(Command::Mfs(MfsParams { tfo_levels: 2, fanout_max: 0, depth_max: None, window_size_max: Some(300), growth_level: 1, conflict_limit: None, nodes_max: Some(10), rr_only: true, area_only: true, all_boxes: true, max_lut_size: None })))]
     #[case("&mfs -W", Err(ScriptError::MissingFlagValue { command: "&mfs".into(), flag: "-W".into() }))]
     #[case("&mfs -l", Err(ScriptError::UnsupportedFlag { command: "&mfs".into(), flag: "-l".into() }))]
     #[case("&mfs -e", Err(ScriptError::UnsupportedFlag { command: "&mfs".into(), flag: "-e".into() }))]

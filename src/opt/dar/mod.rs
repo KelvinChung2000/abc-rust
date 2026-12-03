@@ -9,10 +9,12 @@ mod lib_data;
 mod library;
 mod npn;
 mod refactor;
+pub mod resub;
 mod rewrite;
 mod script;
 
 pub use gia::choice_miter;
+pub use resub::ResubParams;
 
 use crate::aig::Aig;
 
@@ -65,4 +67,47 @@ pub fn dc2(aig: &Aig, params: &Dc2Params) -> Result<Aig, DarError> {
 pub fn dch_snapshots(aig: &Aig, params: &DchSnapshotParams) -> Result<Vec<Aig>, DarError> {
     let man = gia::to_aig_man(aig, None)?.dup_dfs();
     Ok(script::new_choice_synthesis(man, params.light_synthesis))
+}
+
+/// Runs DAG-aware AIG resubstitution (`resub -K <k>`) on `aig`.
+pub fn resub_aig(aig: &Aig, params: &ResubParams) -> Result<Aig, DarError> {
+    let mut man = gia::to_aig_man(aig, None)?;
+    resub::resub(&mut man, *params);
+    let man = man.dup_dfs();
+    Ok(gia::from_aig_man(&man))
+}
+
+/// Runs AIG balancing on `aig`.
+pub fn balance_aig(aig: &Aig, update_level: bool) -> Result<Aig, DarError> {
+    let man = gia::to_aig_man(aig, None)?;
+    let balanced = balance::balance(&man, update_level);
+    Ok(gia::from_aig_man(&balanced))
+}
+
+/// Runs one pass of 4-input DAG-aware AIG rewriting (`rw` / `rwz`).
+pub fn rewrite_aig(aig: &Aig, update_level: bool, use_zeros: bool) -> Result<Aig, DarError> {
+    let mut man = gia::to_aig_man(aig, None)?;
+    rewrite::rewrite(
+        &mut man,
+        rewrite::RewriteParams {
+            update_level,
+            use_zeros,
+        },
+    );
+    let man = man.dup_dfs();
+    Ok(gia::from_aig_man(&man))
+}
+
+/// Runs one pass of cone refactoring (`rf` / `rfz`).
+pub fn refactor_aig(aig: &Aig, update_level: bool, use_zeros: bool) -> Result<Aig, DarError> {
+    let mut man = gia::to_aig_man(aig, None)?;
+    refactor::refactor(
+        &mut man,
+        refactor::RefactorParams {
+            update_level,
+            use_zeros,
+        },
+    );
+    let man = man.dup_dfs();
+    Ok(gia::from_aig_man(&man))
 }
