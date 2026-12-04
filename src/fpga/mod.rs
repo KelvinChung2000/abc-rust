@@ -26,7 +26,7 @@ use crate::tim::TimingManager;
 
 mod best;
 
-pub use best::{BestSynth, Candidate, Recipe, synthesize_best};
+pub use best::{BestSynth, Candidate, DelayBound, Recipe, synthesize_best};
 
 /// Optimization objective for FPGA LUT synthesis.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -362,6 +362,7 @@ fn post_optimize(
     mapping: LutMapping,
     k: usize,
     goal: SynthGoal,
+    mfs_growth: u32,
 ) -> Result<(Aig, LutMapping), FpgaSynthError> {
     let pack_params = LutpackParams {
         preserve_depth: matches!(goal, SynthGoal::Balanced { .. }),
@@ -371,22 +372,10 @@ fn post_optimize(
         SynthGoal::Delay => (aig, mapping),
         SynthGoal::Area | SynthGoal::Balanced { .. } => lutpack(&aig, &mapping, &pack_params),
     };
-    let mfs_params = match goal {
-        SynthGoal::Area => MfsParams {
-            growth_level: 100,
-            max_lut_size: Some(k),
-            ..MfsParams::default()
-        },
-        SynthGoal::Balanced { .. } => MfsParams {
-            growth_level: 2,
-            max_lut_size: Some(k),
-            ..MfsParams::default()
-        },
-        SynthGoal::Delay => MfsParams {
-            growth_level: 0,
-            max_lut_size: Some(k),
-            ..MfsParams::default()
-        },
+    let mfs_params = MfsParams {
+        growth_level: mfs_growth,
+        max_lut_size: Some(k),
+        ..MfsParams::default()
     };
     let design = Design::new(aig, None, None, None, None)?;
     let refined = mfs(&design, &mapping, &mfs_params, BatSat::default)?;
@@ -396,6 +385,15 @@ fn post_optimize(
         SynthGoal::Area | SynthGoal::Balanced { .. } => lutpack(&aig, &mapping, &pack_params),
     };
     Ok((aig, mapping))
+}
+
+/// Unit levels `&mfs` may add to the mapped depth after each round of `goal`.
+fn mfs_growth(goal: SynthGoal) -> u32 {
+    match goal {
+        SynthGoal::Area => 100,
+        SynthGoal::Balanced { .. } => 2,
+        SynthGoal::Delay => 0,
+    }
 }
 
 fn area_optimize_aig(aig: &Aig) -> Result<Vec<Aig>, DarError> {
@@ -498,7 +496,13 @@ pub fn synthesize_rounds(
             accepted: true,
         }]);
     }
-    rounds_on_swept(&base_aig, &library, params, &arrivals)
+    rounds_on_swept(
+        &base_aig,
+        &library,
+        params,
+        &arrivals,
+        mfs_growth(params.goal),
+    )
 }
 
 /// Strashes `aig`, drops dangling logic and merges SAT-proved equivalent nodes, keeping every
@@ -541,6 +545,7 @@ fn rounds_on_swept(
     library: &LutLibrary,
     params: &FpgaSynthParams,
     arrivals: &[f32],
+    mfs_growth: u32,
 ) -> Result<Vec<SynthRound>, FpgaSynthError> {
     let k = library.max_lut_size();
 
@@ -575,7 +580,8 @@ fn rounds_on_swept(
 
     // Stage 2 & 3: Choice LUT mapping + post-mapping lutpack / MFS.
     let (mapped_aig, mapping) = map_choices(&snapshots, library, params, arrivals)?;
-    let (mut best_aig, first_mapping) = post_optimize(mapped_aig, mapping, k, params.goal)?;
+    let (mut best_aig, first_mapping) =
+        post_optimize(mapped_aig, mapping, k, params.goal, mfs_growth)?;
     let mut best_score =
         score_mapping(&best_aig, &first_mapping, library, &params.timing, arrivals);
     let mut rounds = vec![SynthRound {
@@ -607,7 +613,8 @@ fn rounds_on_swept(
             fb_snaps.push(balance_aig(&fb_snaps[0], true)?);
         }
         let (cand_aig, cand_mapping) = map_choices(&fb_snaps, library, params, arrivals)?;
-        let (cand_aig, cand_mapping) = post_optimize(cand_aig, cand_mapping, k, params.goal)?;
+        let (cand_aig, cand_mapping) =
+            post_optimize(cand_aig, cand_mapping, k, params.goal, mfs_growth)?;
         let cand_score = score_mapping(&cand_aig, &cand_mapping, library, &params.timing, arrivals);
         let accepted = is_better(cand_score, best_score, params.goal);
         rounds.push(SynthRound {
