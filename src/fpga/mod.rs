@@ -487,21 +487,34 @@ pub fn synthesize_rounds(
     aig: &Aig,
     params: &FpgaSynthParams,
 ) -> Result<Vec<SynthRound>, FpgaSynthError> {
+    let mut rounds = Vec::new();
+    synthesize_each_round(aig, params, |r| rounds.push(r))?;
+    Ok(rounds)
+}
+
+/// [`synthesize_rounds`], handing each round to `on_round` as soon as it is computed.
+pub fn synthesize_each_round(
+    aig: &Aig,
+    params: &FpgaSynthParams,
+    mut on_round: impl FnMut(SynthRound),
+) -> Result<(), FpgaSynthError> {
     let library = params.arch.build_library()?;
     let arrivals = params.timing.arrivals(aig.cis().len())?;
     let base_aig = sweep_input(aig)?;
     if base_aig.num_ands() == 0 {
-        return Ok(vec![SynthRound {
+        on_round(SynthRound {
             output: wires_output(base_aig, &library, &params.timing, &arrivals),
             accepted: true,
-        }]);
+        });
+        return Ok(());
     }
-    rounds_on_swept(
+    each_round_on_swept(
         &base_aig,
         &library,
         params,
         &arrivals,
         mfs_growth(params.goal),
+        &mut on_round,
     )
 }
 
@@ -547,6 +560,21 @@ fn rounds_on_swept(
     arrivals: &[f32],
     mfs_growth: u32,
 ) -> Result<Vec<SynthRound>, FpgaSynthError> {
+    let mut rounds = Vec::new();
+    each_round_on_swept(base_aig, library, params, arrivals, mfs_growth, &mut |r| {
+        rounds.push(r)
+    })?;
+    Ok(rounds)
+}
+
+fn each_round_on_swept(
+    base_aig: &Aig,
+    library: &LutLibrary,
+    params: &FpgaSynthParams,
+    arrivals: &[f32],
+    mfs_growth: u32,
+    on_round: &mut impl FnMut(SynthRound),
+) -> Result<(), FpgaSynthError> {
     let k = library.max_lut_size();
 
     // Stage 1: AIG optimization & choice snapshots.
@@ -584,10 +612,10 @@ fn rounds_on_swept(
         post_optimize(mapped_aig, mapping, k, params.goal, mfs_growth)?;
     let mut best_score =
         score_mapping(&best_aig, &first_mapping, library, &params.timing, arrivals);
-    let mut rounds = vec![SynthRound {
+    on_round(SynthRound {
         output: output_of(best_aig.clone(), first_mapping, best_score),
         accepted: true,
-    }];
+    });
 
     // Stage 4: Synthesis-mapping feedback rounds (re-import SAT don't-care simplifications).
     let dc2_area = Dc2Params {
@@ -617,7 +645,7 @@ fn rounds_on_swept(
             post_optimize(cand_aig, cand_mapping, k, params.goal, mfs_growth)?;
         let cand_score = score_mapping(&cand_aig, &cand_mapping, library, &params.timing, arrivals);
         let accepted = is_better(cand_score, best_score, params.goal);
-        rounds.push(SynthRound {
+        on_round(SynthRound {
             output: output_of(cand_aig.clone(), cand_mapping, cand_score),
             accepted,
         });
@@ -627,5 +655,5 @@ fn rounds_on_swept(
         best_aig = cand_aig;
         best_score = cand_score;
     }
-    Ok(rounds)
+    Ok(())
 }

@@ -3,7 +3,7 @@ mod common;
 use abc_rust::aig::{Aig, Lit};
 use abc_rust::fpga::{
     CiArrivals, DelayBound, FpgaSynthError, FpgaSynthParams, LutArch, Recipe, SynthGoal,
-    SynthTiming, synthesize, synthesize_best, synthesize_rounds,
+    SynthRound, SynthTiming, synthesize, synthesize_best, synthesize_each_round, synthesize_rounds,
 };
 use abc_rust::io::{LutEntry, LutLibrary, PinDelays, read_xaig};
 use abc_rust::map::{Lut, LutMapping};
@@ -286,6 +286,33 @@ fn fpga_synthesize_returns_last_accepted_round(#[case] design: &str, #[case] k: 
     assert_eq!(
         (out.luts, out.edges, out.depth),
         (last.luts, last.edges, last.depth)
+    );
+}
+
+#[rstest]
+#[case("ctrl", 4)]
+#[case("router", 4)]
+fn fpga_synthesize_each_round_streams_the_collected_rounds(#[case] design: &str, #[case] k: usize) {
+    let aig = load_aig(design, k);
+    let params = FpgaSynthParams::area(k);
+    let mut streamed = Vec::new();
+    synthesize_each_round(&aig, &params, |r| streamed.push(r)).unwrap();
+    let key = |r: &SynthRound| {
+        let o = &r.output;
+        (
+            r.accepted,
+            o.luts,
+            o.edges,
+            o.depth,
+            o.area.to_bits(),
+            o.delay.to_bits(),
+            o.mapping.clone(),
+        )
+    };
+    let collected = synthesize_rounds(&aig, &params).unwrap();
+    assert_eq!(
+        streamed.iter().map(key).collect::<Vec<_>>(),
+        collected.iter().map(key).collect::<Vec<_>>()
     );
 }
 
