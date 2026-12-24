@@ -13,6 +13,7 @@ use abc_rust::proof::dch::{DchParams, compute_choices};
 use abc_rust::sat::BatSat;
 use common::fixture_bytes;
 use rstest::rstest;
+use std::ops::ControlFlow;
 
 fn load_aig(design: &str, k: usize) -> Aig {
     let x = read_xaig(&fixture_bytes(design, k, "input.xaig"), None).unwrap();
@@ -296,7 +297,11 @@ fn fpga_synthesize_each_round_streams_the_collected_rounds(#[case] design: &str,
     let aig = load_aig(design, k);
     let params = FpgaSynthParams::area(k);
     let mut streamed = Vec::new();
-    synthesize_each_round(&aig, &params, |r| streamed.push(r)).unwrap();
+    synthesize_each_round(&aig, &params, |r| {
+        streamed.push(r);
+        ControlFlow::Continue(())
+    })
+    .unwrap();
     let key = |r: &SynthRound| {
         let o = &r.output;
         (
