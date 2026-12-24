@@ -27,6 +27,7 @@ path = "src/bin/qor_report/main.rs"
 [dependencies]
 batsat = "0.6"
 clap = { version = "4", features = ["derive"] }
+rayon = "1"
 rustc-hash = "2"
 tempfile = "3"
 thiserror = "2"

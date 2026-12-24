@@ -140,12 +140,15 @@ pub fn mfs<S: SatSolver>(
     design: &Design,
     mapping: &LutMapping,
     params: &MfsParams,
-    mut new_solver: impl FnMut() -> S,
+    new_solver: impl Fn() -> S + Sync,
 ) -> Result<MfsOutput, MfsError> {
     check_inputs(design, mapping)?;
     mapping.validate(design.aig(), MAX_SUPPORT)?;
     let (mut ntk, extraction) = extract::extract(design, mapping);
-    let changed_nodes = resub::perform(&mut ntk, params, &mut new_solver);
+    let workers = rayon::ThreadPoolBuilder::new()
+        .build()
+        .expect("the system can start one thread per core");
+    let changed_nodes = workers.install(|| resub::perform(&mut ntk, params, &new_solver));
     if changed_nodes == 0 {
         return Ok(MfsOutput {
             design: design.clone(),
