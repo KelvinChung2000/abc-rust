@@ -2,6 +2,7 @@
 
 use crate::opt::sfm::MfsParams;
 use crate::opt::sfm::ntk::{Network, ObjId};
+use crate::opt::sfm::screen::RemovalScreen;
 use crate::opt::sfm::solve::{Interpolant, WindowSolver};
 use crate::opt::sfm::window::{Window, WindowBuilder, WindowLimits};
 use crate::sat::{SatSolver, SatVar};
@@ -22,6 +23,7 @@ pub fn perform<S: SatSolver>(
         level_max: ntk.max_level() + params.growth_level as i32,
     };
     let mut builder = WindowBuilder::new(ntk.obj_count());
+    let mut screen = RemovalScreen::new(ntk);
     let mut changed = 0;
     let mut tried = 0;
     for node in ntk.nodes() {
@@ -38,7 +40,15 @@ pub fn perform<S: SatSolver>(
             continue;
         }
         let mut rounds = 0;
-        while node_resub(ntk, node, params, &limits, &mut builder, new_solver) {
+        while node_resub(
+            ntk,
+            node,
+            params,
+            &limits,
+            &mut builder,
+            &mut screen,
+            new_solver,
+        ) {
             rounds += 1;
         }
         changed += usize::from(rounds > 0);
@@ -51,13 +61,16 @@ pub fn perform<S: SatSolver>(
 }
 
 /// Port of Sfm_NodeResub (sfmCore.c): tries the single-fanout node fanins with
-/// resubstitution, then (unless `area_only`) the other fanins with removal only.
+/// resubstitution, then (unless `area_only`) the other fanins with removal only. Removals
+/// after the last one that simulation cannot refute are skipped: they would all fail, and
+/// earlier ones still run because they change the solver state that later answers depend on.
 fn node_resub<S: SatSolver>(
     ntk: &mut Network,
     node: ObjId,
     params: &MfsParams,
     limits: &WindowLimits,
     builder: &mut WindowBuilder,
+    screen: &mut RemovalScreen,
     new_solver: &mut impl FnMut() -> S,
 ) -> bool {
     // Without fanins nothing can be tried; ABC builds the window anyway, and for nodes
@@ -68,28 +81,36 @@ fn node_resub<S: SatSolver>(
     let Some(window) = builder.create(ntk, node, limits) else {
         return false;
     };
+    let (critical, mut removable): (Vec<usize>, Vec<usize>) =
+        (0..ntk.fanin_count(node)).partition(|&f| {
+            let fanin = ntk.fanins(node)[f];
+            ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1
+        });
+    if params.area_only {
+        removable.clear();
+    }
+    if !removable.is_empty() {
+        let care = screen.simulate(ntk, &window);
+        let last = removable.iter().rposition(|&f| {
+            let mut others = ntk.fanins(node).to_vec();
+            others.remove(f);
+            !care.refutes(&others)
+        });
+        removable.truncate(last.map_or(0, |last| last + 1));
+    }
+    if critical.is_empty() && removable.is_empty() {
+        return false;
+    }
     let Some(mut solver) = WindowSolver::new(ntk, &window, new_solver(), params.conflict_limit)
     else {
         return false;
     };
-    let critical = |ntk: &Network, fanin: ObjId| ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1;
-    for f in 0..ntk.fanin_count(node) {
-        if critical(ntk, ntk.fanins(node)[f])
-            && resub_solve(ntk, &window, &mut solver, f, false, params)
-        {
-            return true;
-        }
-    }
-    if !params.area_only {
-        for f in 0..ntk.fanin_count(node) {
-            if !critical(ntk, ntk.fanins(node)[f])
-                && resub_solve(ntk, &window, &mut solver, f, true, params)
-            {
-                return true;
-            }
-        }
-    }
-    false
+    critical
+        .into_iter()
+        .any(|f| resub_solve(ntk, &window, &mut solver, f, false, params))
+        || removable
+            .into_iter()
+            .any(|f| resub_solve(ntk, &window, &mut solver, f, true, params))
 }
 
 /// Port of Sfm_NodeResubSolve (sfmCore.c): drops fanin `f` of the pivot, or replaces it
