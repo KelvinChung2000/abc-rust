@@ -3,7 +3,7 @@
 use crate::opt::sfm::ntk::{Network, ObjId, Stamps};
 
 /// The window of one pivot.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Window {
     pub pivot: ObjId,
     /// Divisor candidates: TFI and non-topological divisors minus the pivot and its fanins.
@@ -32,9 +32,6 @@ pub struct WindowBuilder {
     stamps: Stamps,
     stamps2: Stamps,
     counts: Vec<usize>,
-    /// Every object whose fanins or fanouts the last [`WindowBuilder::create`] read. It read
-    /// the levels and fanin counts of their fanouts too, and no other object.
-    visited: Vec<ObjId>,
 }
 
 impl WindowBuilder {
@@ -43,12 +40,7 @@ impl WindowBuilder {
             stamps: Stamps::new(obj_count),
             stamps2: Stamps::new(obj_count),
             counts: vec![0; obj_count],
-            visited: Vec::new(),
         }
-    }
-
-    pub fn visited(&self) -> &[ObjId] {
-        &self.visited
     }
 
     /// Port of Sfm_NtkCollectTfi_rec (sfmWin.c). Returns `true` once `nodes` outgrows `limit`.
@@ -63,7 +55,6 @@ impl WindowBuilder {
             return false;
         }
         self.stamps.mark(node);
-        self.visited.push(node);
         for &fanin in ntk.fanins(node) {
             if self.collect_tfi(ntk, fanin, nodes, limit) {
                 return true;
@@ -101,7 +92,6 @@ impl WindowBuilder {
             return;
         }
         self.stamps.mark(node);
-        self.visited.push(node);
         if node != window.pivot {
             window.tfo.push(node);
         }
@@ -166,7 +156,6 @@ impl WindowBuilder {
             tfo: Vec::new(),
             order: Vec::new(),
         };
-        self.visited.clear();
         self.stamps.advance();
         let mut nodes = Vec::new();
         if self.collect_tfi(ntk, pivot, &mut nodes, win_max) {
@@ -186,7 +175,6 @@ impl WindowBuilder {
                 i += 1;
             }
         }
-        self.visited.extend_from_slice(&divs);
         if let Some(max) = win_max {
             divs.truncate(max);
         }

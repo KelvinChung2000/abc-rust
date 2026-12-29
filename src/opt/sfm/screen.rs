@@ -120,59 +120,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::opt::sfm::ntk::ObjSpec;
+    use crate::opt::sfm::ntk::random_network;
     use crate::opt::sfm::solve::{Interpolant, WindowSolver};
     use crate::opt::sfm::window::{WindowBuilder, WindowLimits};
     use crate::sat::BatSat;
-
-    const INPUTS: usize = 6;
-    const NODES: usize = 40;
-
-    /// Three-input nodes over 6 PIs, few enough minterms for the patterns to cover them all.
-    fn random_network(seed: u32) -> Network {
-        let mut random = Random::reset();
-        for _ in 0..seed {
-            random.next_u32();
-        }
-        let mut below = |n: usize| random.next_u32() as usize % n;
-        let mut objs = vec![
-            ObjSpec {
-                fanins: Vec::new(),
-                fixed: false,
-                empty: false,
-                truth: vec![0],
-            };
-            INPUTS
-        ];
-        for _ in 0..NODES {
-            let mut fanins = Vec::new();
-            while fanins.len() < 3 {
-                let fanin = ObjId::from_index(below(objs.len()));
-                if !fanins.contains(&fanin) {
-                    fanins.push(fanin);
-                }
-            }
-            let byte = 1 + below(254) as u64;
-            objs.push(ObjSpec {
-                fanins,
-                fixed: false,
-                empty: false,
-                truth: vec![byte * 0x0101_0101_0101_0101],
-            });
-        }
-        let undriven: Vec<ObjId> = (INPUTS..objs.len())
-            .map(ObjId::from_index)
-            .filter(|id| !objs.iter().any(|o| o.fanins.contains(id)))
-            .collect();
-        let outputs = undriven.len();
-        objs.extend(undriven.into_iter().map(|driver| ObjSpec {
-            fanins: vec![driver],
-            fixed: false,
-            empty: false,
-            truth: vec![0xAAAA_AAAA_AAAA_AAAA],
-        }));
-        Network::new(objs, INPUTS, outputs)
-    }
 
     #[rstest]
     fn refutes_exactly_the_removals_sat_finds_infeasible(#[values(0, 1, 2, 3, 4, 5)] seed: u32) {

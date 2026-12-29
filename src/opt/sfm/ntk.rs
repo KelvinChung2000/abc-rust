@@ -44,16 +44,6 @@ pub struct Network {
     levels: Vec<i32>,
     levels_r: Vec<i32>,
     cnfs: Vec<NodeCnf>,
-    changes: Changes,
-}
-
-/// Objects changed since the last [`Network::take_changes`], with repeats.
-#[derive(Debug, Default)]
-pub struct Changes {
-    /// Objects with a new function, level, fanin or fanout.
-    pub objects: Vec<ObjId>,
-    /// Objects with a new reverse level.
-    pub levels_r: Vec<ObjId>,
 }
 
 /// Generation-stamped visit marks (ABC's `vTravIds` with `nTravIds`).
@@ -164,7 +154,6 @@ impl Network {
             levels,
             levels_r,
             cnfs: vec![NodeCnf::default(); n_objs],
-            changes: Changes::default(),
         };
         for i in pi_count..n_objs - po_count {
             let id = ObjId::from_index(i);
@@ -247,10 +236,6 @@ impl Network {
         self.fanin_count(id) > 0 || self.fanout_count(id) > 0
     }
 
-    pub fn take_changes(&mut self) -> Changes {
-        std::mem::take(&mut self.changes)
-    }
-
     /// Port of Sfm_NtkRemoveFanin (sfmNtk.c) without box limits.
     fn remove_fanin(&mut self, node: ObjId, fanin: ObjId) {
         assert!(
@@ -259,7 +244,6 @@ impl Network {
         );
         remove_first(&mut self.fanins[node.index()], fanin);
         remove_first(&mut self.fanouts[fanin.index()], node);
-        self.changes.objects.extend([node, fanin]);
     }
 
     /// Port of Sfm_NtkAddFanin (sfmNtk.c) without box limits.
@@ -278,7 +262,6 @@ impl Network {
         );
         self.fanins[node.index()].push(fanin);
         self.fanouts[fanin.index()].push(node);
-        self.changes.objects.extend([node, fanin]);
     }
 
     /// Port of Sfm_NtkDeleteObj_rec (sfmNtk.c): removes the MFFC that lost its last fanout.
@@ -288,8 +271,6 @@ impl Network {
         }
         assert!(self.is_node(node), "only nodes are deleted");
         let fanins = self.fanins[node.index()].clone();
-        self.changes.objects.push(node);
-        self.changes.objects.extend_from_slice(&fanins);
         for fanin in fanins {
             remove_first(&mut self.fanouts[fanin.index()], node);
             self.delete_obj_rec(fanin);
@@ -314,7 +295,6 @@ impl Network {
             return;
         }
         self.levels[node.index()] = new;
-        self.changes.objects.push(node);
         for k in 0..self.fanout_count(node) {
             let fanout = self.fanouts[node.index()][k];
             self.update_level_rec(fanout);
@@ -334,7 +314,6 @@ impl Network {
             return;
         }
         self.levels_r[node.index()] = new;
-        self.changes.levels_r.push(node);
         for k in 0..self.fanin_count(node) {
             let fanin = self.fanins[node.index()][k];
             self.update_level_r_rec(fanin);
@@ -358,7 +337,6 @@ impl Network {
         let truth = &truth[..n_words];
         if is_const0(truth) || is_const1(truth) {
             let fanins = self.fanins[node.index()].clone();
-            self.changes.objects.extend_from_slice(&fanins);
             for &fanin in &fanins {
                 remove_first(&mut self.fanouts[fanin.index()], node);
                 self.delete_obj_rec(fanin);
@@ -380,7 +358,6 @@ impl Network {
         if self.fanout_count(old_fanin) > 0 {
             self.update_level_r_rec(old_fanin);
         }
-        self.changes.objects.push(node);
         self.truths[node.index()] = truth.to_vec();
         self.cnfs[node.index()] = truth_to_cnf(truth, self.fanin_count(node));
     }
@@ -400,7 +377,6 @@ impl Network {
         let truth = &truth[..n_words];
         if is_const0(truth) || is_const1(truth) {
             let fanins = self.fanins[node.index()].clone();
-            self.changes.objects.extend_from_slice(&fanins);
             for &fanin in &fanins {
                 remove_first(&mut self.fanouts[fanin.index()], node);
                 self.delete_obj_rec(fanin);
@@ -421,7 +397,6 @@ impl Network {
         if self.fanout_count(old_fanin) > 0 {
             self.update_level_r_rec(old_fanin);
         }
-        self.changes.objects.push(node);
         self.truths[node.index()] = truth.to_vec();
         self.cnfs[node.index()] = truth_to_cnf(truth, self.fanin_count(node));
     }
@@ -520,4 +495,53 @@ impl Dfs<'_> {
         }
         self.order.push(node);
     }
+}
+
+/// Three-input nodes over 6 PIs, few enough minterms for the patterns to cover them all.
+#[cfg(test)]
+pub fn random_network(seed: u32) -> Network {
+    const INPUTS: usize = 6;
+    const NODES: usize = 40;
+    let mut random = crate::aig::random::Random::reset();
+    for _ in 0..seed {
+        random.next_u32();
+    }
+    let mut below = |n: usize| random.next_u32() as usize % n;
+    let mut objs = vec![
+        ObjSpec {
+            fanins: Vec::new(),
+            fixed: false,
+            empty: false,
+            truth: vec![0],
+        };
+        INPUTS
+    ];
+    for _ in 0..NODES {
+        let mut fanins = Vec::new();
+        while fanins.len() < 3 {
+            let fanin = ObjId::from_index(below(objs.len()));
+            if !fanins.contains(&fanin) {
+                fanins.push(fanin);
+            }
+        }
+        let byte = 1 + below(254) as u64;
+        objs.push(ObjSpec {
+            fanins,
+            fixed: false,
+            empty: false,
+            truth: vec![byte * 0x0101_0101_0101_0101],
+        });
+    }
+    let undriven: Vec<ObjId> = (INPUTS..objs.len())
+        .map(ObjId::from_index)
+        .filter(|id| !objs.iter().any(|o| o.fanins.contains(id)))
+        .collect();
+    let outputs = undriven.len();
+    objs.extend(undriven.into_iter().map(|driver| ObjSpec {
+        fanins: vec![driver],
+        fixed: false,
+        empty: false,
+        truth: vec![0xAAAA_AAAA_AAAA_AAAA],
+    }));
+    Network::new(objs, INPUTS, outputs)
 }
