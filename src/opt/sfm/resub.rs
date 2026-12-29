@@ -2,11 +2,13 @@
 
 use crate::opt::sfm::MfsParams;
 use crate::opt::sfm::ntk::{Network, ObjId, Stamps};
+use crate::opt::sfm::screen::RemovalScreen;
 use crate::opt::sfm::solve::{Interpolant, WindowSolver};
 use crate::opt::sfm::window::{Window, WindowBuilder, WindowLimits};
 use crate::sat::{SatSolver, SatVar};
 use rayon::prelude::*;
 use std::collections::VecDeque;
+use std::sync::Mutex;
 
 /// Nodes with more fanins are not resubstituted (ABC's `SFM_SUPP_MAX`).
 const SUPPORT_MAX: usize = 8;
@@ -59,6 +61,7 @@ pub fn perform<S: SatSolver>(
     let mut pending: VecDeque<Pending> = VecDeque::new();
     let lookahead = LOOKAHEAD * rayon::current_num_threads();
     let mut stale = Stamps::new(ntk.obj_count());
+    let screens: Mutex<Vec<RemovalScreen>> = Mutex::new(Vec::new());
     let mut changed = 0;
     let mut tried = 0;
     loop {
@@ -80,7 +83,18 @@ pub fn perform<S: SatSolver>(
             .for_each_init(
                 || WindowBuilder::new(snapshot.obj_count()),
                 |builder, p| {
-                    p.attempt = Some(attempt(snapshot, p, params, &limits, builder, new_solver));
+                    let idle = screens.lock().expect("no attempt panicked").pop();
+                    let mut screen = idle.unwrap_or_else(|| RemovalScreen::new(snapshot));
+                    p.attempt = Some(attempt(
+                        snapshot,
+                        p,
+                        params,
+                        &limits,
+                        builder,
+                        &mut screen,
+                        new_solver,
+                    ));
+                    screens.lock().expect("no attempt panicked").push(screen);
                 },
             );
         while let Some(front) = pending.front_mut()
@@ -136,6 +150,7 @@ fn attempt<S: SatSolver>(
     params: &MfsParams,
     limits: &WindowLimits,
     builder: &mut WindowBuilder,
+    screen: &mut RemovalScreen,
     new_solver: &impl Fn() -> S,
 ) -> Attempt {
     let node = pending.node;
@@ -157,7 +172,7 @@ fn attempt<S: SatSolver>(
         };
     }
     let window = builder.create(ntk, node, limits);
-    let edit = window.and_then(|w| node_resub(ntk, &w, params, new_solver));
+    let edit = window.and_then(|w| node_resub(ntk, &w, params, screen, new_solver));
     Attempt {
         outcome: edit.map_or(Outcome::Unchanged, Outcome::Changed),
         visited: builder.visited().to_vec(),
@@ -165,22 +180,44 @@ fn attempt<S: SatSolver>(
 }
 
 /// Port of Sfm_NodeResub (sfmCore.c): tries the single-fanout node fanins with
-/// resubstitution, then (unless `area_only`) the other fanins with removal only.
+/// resubstitution, then (unless `area_only`) the other fanins with removal only. Removals
+/// after the last one that simulation cannot refute are skipped: they would all fail, and
+/// earlier ones still run because they change the solver state that later answers depend on.
 fn node_resub<S: SatSolver>(
     ntk: &Network,
     window: &Window,
     params: &MfsParams,
+    screen: &mut RemovalScreen,
     new_solver: &impl Fn() -> S,
 ) -> Option<Edit> {
     let node = window.pivot;
+    let (critical, mut removable): (Vec<usize>, Vec<usize>) =
+        (0..ntk.fanin_count(node)).partition(|&f| {
+            let fanin = ntk.fanins(node)[f];
+            ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1
+        });
+    if params.area_only {
+        removable.clear();
+    }
+    if !removable.is_empty() {
+        let care = screen.simulate(ntk, window);
+        let last = removable.iter().rposition(|&f| {
+            let mut others = ntk.fanins(node).to_vec();
+            others.remove(f);
+            !care.refutes(&others)
+        });
+        removable.truncate(last.map_or(0, |last| last + 1));
+    }
+    if critical.is_empty() && removable.is_empty() {
+        return None;
+    }
     let mut solver = WindowSolver::new(ntk, window, new_solver(), params.conflict_limit)?;
-    let critical = |fanin: ObjId| ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1;
-    let mut solve = |remove_only: bool| {
-        (0..ntk.fanin_count(node))
-            .filter(|&f| critical(ntk.fanins(node)[f]) != remove_only)
+    let mut solve = |fanins: Vec<usize>, remove_only: bool| {
+        fanins
+            .into_iter()
             .find_map(|f| resub_solve(ntk, window, &mut solver, f, remove_only, params))
     };
-    solve(false).or_else(|| if params.area_only { None } else { solve(true) })
+    solve(critical, false).or_else(|| solve(removable, true))
 }
 
 fn apply(ntk: &mut Network, node: ObjId, edit: &Edit) {

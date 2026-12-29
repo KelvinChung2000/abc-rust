@@ -42,7 +42,8 @@ The FPGA synthesis modules in the section of that name are not ports and carry n
 
 These modules are original work built on the ported passes. They carry no `Port of` line, and no
 ABC command reproduces their output. The abc9 script never calls them, and their additions to
-`map` and `opt::sfm` are off by default, so the parity tests above do not cover them.
+`map` and `opt::sfm` are off by default, so the parity tests above do not cover them. The window
+simulation in `opt::sfm` is the exception: `&mfs` always uses it and the parity tests cover it.
 
 | Module | Entry points | Mechanism |
 |---|---|---|
@@ -55,6 +56,7 @@ ABC command reproduces their output. The abc9 script never calls them, and their
 | `opt::lutpack` | `lutpack` | Support minimisation, single-fanout collapse and cone resynthesis over a LUT mapping |
 | `opt::decomp` | `decompose` | Recursive Ashenhurst-Curtis decomposition into K-LUTs whose bound sets may share free-set inputs, after the idea of ABC `lutpack` (opt/lpk) |
 | `opt::sfm` | `MfsParams::max_lut_size` | 2-divisor resubstitution that removes a single-fanout fanin when `max_lut_size` is set |
+| `opt::sfm` | `mfs` | Window simulation that skips SAT calls on fanins it proves essential. It is always on, and the result is identical to running every call |
 | `map` | `MapLutParams::area_only`, `LutLibrary::pairing`, `cut_pool` | Area-only mapping rounds, a dual-output pairing cost in cut selection, and per-node priority cuts with truth tables for callers that select cuts themselves |
 
 ## The design value
