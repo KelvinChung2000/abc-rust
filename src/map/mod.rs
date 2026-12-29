@@ -4,6 +4,7 @@ mod cuts;
 mod lut_map;
 mod mapper;
 mod mapping;
+mod pair_matching;
 mod pairing;
 mod reduce;
 mod subject;

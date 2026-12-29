@@ -169,6 +169,25 @@ impl LutMapping {
         }
     }
 
+    /// Area under `library`. With a pair rule, both LUTs of each of [`LutMapping::pairs`] cost
+    /// `paired_area` and every other LUT costs its library area.
+    pub fn area(&self, library: &LutLibrary) -> f32 {
+        let area_of = |lut: &Lut| {
+            let size = lut.leaves.len().clamp(1, library.max_lut_size());
+            library.entry(size).area
+        };
+        let unpaired: f32 = self.luts.iter().map(area_of).sum();
+        let Some(rule) = library.pairing() else {
+            return unpaired;
+        };
+        let saved: f32 = self
+            .pairs(rule)
+            .into_iter()
+            .map(|(a, b)| area_of(&self.luts[a]) + area_of(&self.luts[b]) - 2.0 * rule.paired_area)
+            .sum();
+        unpaired - saved
+    }
+
     /// Latest CO arrival of a mapping that passed [`LutMapping::validate`], with CI `i` arriving
     /// at `ci_arrivals[i]` and each LUT delayed as `If_CutDelay` does under `library` plus
     /// `wire_delay`. Equals the mapper's final delay. Panics unless there is one arrival per CI.
@@ -224,6 +243,7 @@ impl LutMapping {
 mod tests {
     use super::*;
     use crate::aig::Lit;
+    use crate::io::PairRule;
     use rstest::rstest;
 
     /// Vars 1, 2 and 3 are CIs, var 4 is `1 & 2`, var 5 is `4 & 3`, the single CO is var 5.
@@ -268,6 +288,34 @@ mod tests {
     ) {
         let aig = two_level_aig();
         assert_eq!(mapping(luts).validate(&aig, max_lut_size), expected);
+    }
+
+    #[rstest]
+    #[case::lone_lut(vec![vec![1, 2]], 1.0)]
+    #[case::disjoint_leaves_fit(vec![vec![1, 2], vec![3, 4, 5]], 1.0)]
+    #[case::disjoint_leaves_overflow(vec![vec![1, 2, 3], vec![4, 5, 6]], 2.0)]
+    #[case::shared_leaf_makes_it_fit(vec![vec![1, 2, 3], vec![3, 4, 5]], 1.0)]
+    #[case::six_inputs_never_pair(vec![vec![1, 2], vec![1, 2, 3, 4, 5, 6]], 2.0)]
+    #[case::one_partner_each(vec![vec![1, 2], vec![1, 3], vec![2, 3]], 2.0)]
+    #[case::small_luts_kept_for_three_input_luts(
+        vec![vec![1, 2], vec![1, 3], vec![4, 5, 6], vec![7, 8, 9]], 2.0)]
+    #[case::subset_of_five(vec![vec![1, 2, 3, 4, 5], vec![2, 3, 4, 5], vec![6, 7, 8, 9]], 2.0)]
+    fn dual_output_area_gives_each_lut_one_partner(
+        #[case] leaves: Vec<Vec<usize>>,
+        #[case] cells: f32,
+    ) {
+        let rule = PairRule {
+            max_leaves: 5,
+            max_union: 5,
+            paired_area: 0.5,
+        };
+        let luts = leaves
+            .into_iter()
+            .enumerate()
+            .map(|(i, leaves)| (100 + i, leaves))
+            .collect();
+        let library = LutLibrary::dual_output(6, rule).unwrap();
+        assert_eq!(mapping(luts).area(&library), cells);
     }
 
     #[test]
