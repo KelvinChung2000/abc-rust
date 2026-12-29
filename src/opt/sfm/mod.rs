@@ -6,6 +6,8 @@ mod extract;
 mod insert;
 mod ntk;
 mod resub;
+mod screen;
+mod sim;
 mod solve;
 mod window;
 

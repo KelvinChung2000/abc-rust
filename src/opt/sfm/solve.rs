@@ -26,6 +26,8 @@ pub struct WindowSolver<S> {
     solver: S,
     vars: FxHashMap<ObjId, SatVar>,
     pivot_var: SatVar,
+    /// Position of each divisor in `window.divs`.
+    div_index: FxHashMap<ObjId, usize>,
     /// SAT variables of `window.divs`, in order (ABC's `vDivVars`).
     div_vars: Vec<SatVar>,
     /// Bit `c` of entry `i` is set when divisor `i` differs between the onset and offset
@@ -127,6 +129,12 @@ impl<S: SatSolver> WindowSolver<S> {
             solver,
             vars,
             pivot_var,
+            div_index: window
+                .divs
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| (d, i))
+                .collect(),
             div_cexes: vec![0; div_vars.len()],
             div_vars,
             cex_count: 0,
@@ -153,8 +161,24 @@ impl<S: SatSolver> WindowSolver<S> {
         self.cex_count
     }
 
+    /// Whether no further counterexample fits.
+    pub fn is_full(&self) -> bool {
+        self.cex_count == 64
+    }
+
     pub fn div_cexes(&self) -> &[u64] {
         &self.div_cexes
+    }
+
+    /// Whether one of `divisors` differs between the two minterms of every counterexample.
+    pub fn cexes_are_separated_by(&self, divisors: &[ObjId]) -> bool {
+        let all = u64::MAX
+            .checked_shr(64 - self.cex_count as u32)
+            .unwrap_or(0);
+        let seen = divisors
+            .iter()
+            .fold(0, |seen, d| seen | self.div_cexes[self.div_index[d]]);
+        seen == all
     }
 
     /// Port of Sfm_ComputeInterpolant (sfmSat.c): enumerates onset cubes of the pivot over

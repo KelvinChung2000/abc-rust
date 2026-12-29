@@ -2,6 +2,8 @@
 
 use crate::opt::sfm::MfsParams;
 use crate::opt::sfm::ntk::{Network, ObjId, Stamps};
+use crate::opt::sfm::screen::Screen;
+use crate::opt::sfm::sim::Patterns;
 use crate::opt::sfm::solve::{Interpolant, WindowSolver};
 use crate::opt::sfm::window::{Window, WindowBuilder, WindowLimits};
 use crate::sat::{SatSolver, SatVar};
@@ -13,6 +15,9 @@ const SUPPORT_MAX: usize = 8;
 
 /// Nodes evaluated ahead of the first uncommitted one, per thread.
 const LOOKAHEAD: usize = 4;
+
+/// Pairs are formed of this many first divisors of a window.
+pub const PAIR_DIVISORS: usize = 48;
 
 /// Fanin `f` of a node replaced by `new_fanins`, with the new function of the node.
 struct Edit {
@@ -59,6 +64,8 @@ pub fn perform<S: SatSolver>(
     let mut pending: VecDeque<Pending> = VecDeque::new();
     let lookahead = LOOKAHEAD * rayon::current_num_threads();
     let mut stale = Stamps::new(ntk.obj_count());
+    let mut patterns = Patterns::new(ntk);
+    let mut reached = Stamps::new(ntk.obj_count());
     let mut changed = 0;
     let mut tried = 0;
     loop {
@@ -72,7 +79,7 @@ pub fn perform<S: SatSolver>(
         if pending.is_empty() {
             return changed;
         }
-        let snapshot = &*ntk;
+        let (snapshot, known) = (&*ntk, &patterns);
         pending
             .par_iter_mut()
             .with_max_len(1)
@@ -80,7 +87,9 @@ pub fn perform<S: SatSolver>(
             .for_each_init(
                 || WindowBuilder::new(snapshot.obj_count()),
                 |builder, p| {
-                    p.attempt = Some(attempt(snapshot, p, params, &limits, builder, new_solver));
+                    p.attempt = Some(attempt(
+                        snapshot, known, p, params, &limits, builder, new_solver,
+                    ));
                 },
             );
         while let Some(front) = pending.front_mut()
@@ -90,6 +99,7 @@ pub fn perform<S: SatSolver>(
                 let node = front.node;
                 front.edits += 1;
                 apply(ntk, node, &edit);
+                patterns.update(ntk, node, &mut reached);
                 discard_stale(ntk, &mut stale, &mut pending);
                 continue;
             }
@@ -132,6 +142,7 @@ fn discard_stale(ntk: &mut Network, stale: &mut Stamps, pending: &mut VecDeque<P
 
 fn attempt<S: SatSolver>(
     ntk: &Network,
+    patterns: &Patterns,
     pending: &Pending,
     params: &MfsParams,
     limits: &WindowLimits,
@@ -157,11 +168,18 @@ fn attempt<S: SatSolver>(
         };
     }
     let window = builder.create(ntk, node, limits);
-    let edit = window.and_then(|w| node_resub(ntk, &w, params, new_solver));
+    let edit = window
+        .filter(|w| Screen::new(ntk, w, params, patterns, new_solver).may_change())
+        .and_then(|w| node_resub(ntk, &w, params, new_solver));
     Attempt {
         outcome: edit.map_or(Outcome::Unchanged, Outcome::Changed),
         visited: builder.visited().to_vec(),
     }
+}
+
+/// Whether dropping `fanin` from its fanout removes a node.
+pub fn is_critical(ntk: &Network, fanin: ObjId) -> bool {
+    ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1
 }
 
 /// Port of Sfm_NodeResub (sfmCore.c): tries the single-fanout node fanins with
@@ -174,10 +192,9 @@ fn node_resub<S: SatSolver>(
 ) -> Option<Edit> {
     let node = window.pivot;
     let mut solver = WindowSolver::new(ntk, window, new_solver(), params.conflict_limit)?;
-    let critical = |fanin: ObjId| ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1;
     let mut solve = |remove_only: bool| {
         (0..ntk.fanin_count(node))
-            .filter(|&f| critical(ntk.fanins(node)[f]) != remove_only)
+            .filter(|&f| is_critical(ntk, ntk.fanins(node)[f]) != remove_only)
             .find_map(|f| resub_solve(ntk, window, &mut solver, f, remove_only, params))
     };
     solve(false).or_else(|| if params.area_only { None } else { solve(true) })
@@ -264,7 +281,7 @@ fn resub_solve<S: SatSolver>(
             {
                 // Try 2-divisor replacement to eliminate the single-fanout fanin `removed`.
                 let mut tries = 0;
-                let div_lim = window.divs.len().min(48);
+                let div_lim = window.divs.len().min(PAIR_DIVISORS);
                 let mut found = None;
                 while tries < 8 && solver.cex_count() < 64 {
                     let mask = u64::MAX >> (64 - solver.cex_count());
