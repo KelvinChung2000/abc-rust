@@ -269,6 +269,37 @@ fn fpga_synthesize_fracturable_is_valid_and_equivalent(
 }
 
 #[rstest]
+#[case("ctrl", 6, 5, 5)]
+#[case("i2c", 6, 5, 5)]
+#[case("int2float", 4, 4, 6)]
+fn fpga_synthesize_dual_output_scores_shared_cells(
+    #[case] design: &str,
+    #[case] max_k: usize,
+    #[case] sub_k: usize,
+    #[case] pair_inputs: usize,
+) {
+    let aig = load_aig(design, 4);
+    let params = FpgaSynthParams {
+        arch: LutArch::dual_output(max_k, sub_k, 0.5, pair_inputs),
+        ..FpgaSynthParams::balanced(max_k, 0)
+    };
+    let mut smallest = f32::INFINITY;
+    for round in synthesize_rounds(&aig, &params).unwrap() {
+        let out = round.output;
+        out.mapping.validate(&out.aig, max_k).unwrap();
+        assert_equiv(&aig, &out.aig);
+        let luts = out.luts as f32;
+        assert!(
+            luts / 2.0 <= out.area && out.area < luts,
+            "{luts} LUTs in {} cells",
+            out.area
+        );
+        assert!(!round.accepted || out.area <= smallest);
+        smallest = smallest.min(out.area);
+    }
+}
+
+#[rstest]
 #[case("ctrl", 4)]
 #[case("i2c", 6)]
 #[case("router", 4)]
@@ -348,6 +379,7 @@ fn alternating_arrivals(aig: &Aig) -> SynthTiming {
 #[case("router", flut5_arch(), true)]
 #[case("i2c", flut5_arch(), true)]
 #[case("ctrl", LutArch::fracturable(6, 5, 0.55), false)]
+#[case("i2c", LutArch::dual_output(6, 5, 0.5, 5), false)]
 fn synthesize_best_is_equivalent_and_smallest_within_its_bound(
     #[case] design: &str,
     #[case] arch: LutArch,
