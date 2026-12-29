@@ -36,7 +36,7 @@ impl Mapper<'_> {
     /// Port of `If_ManImproveNodeExpand` (ifReduce.c).
     fn improve_node(&mut self, var: Var, work: &mut Expansion) {
         let v = var.index();
-        let delay = self.cut_delay(&self.best[v].cut);
+        let delay = self.cut_delay(var, &self.best[v].cut);
         self.best[v].delay = delay;
         debug_assert!(
             delay <= self.required[v] + EPSILON,
@@ -57,7 +57,7 @@ impl Mapper<'_> {
             work.marked[leaf.index()] = false;
         }
         self.update_cut(var, &work.front);
-        let delay = self.cut_delay(&self.best[v].cut);
+        let delay = self.cut_delay(var, &self.best[v].cut);
         self.best[v].delay = delay;
         let new_cut = self.best[v].cut;
         let area_after = self.area_refed(&new_cut);

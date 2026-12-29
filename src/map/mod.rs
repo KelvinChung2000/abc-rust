@@ -8,6 +8,7 @@ mod pair_matching;
 mod pairing;
 mod reduce;
 mod subject;
+mod wires;
 
 pub use crate::tim::TimingManager;
 pub use cut_pool::{CutPool, CutPoolError, CutPoolParams, MAX_POOL_LEAVES, PoolCut, cut_pool};
@@ -17,3 +18,4 @@ pub use lut_map::{
     RoundReport, map_luts, map_network,
 };
 pub use mapping::{Lut, LutMapping, MappingError, MappingStats};
+pub use wires::{DistanceTable, DistanceTableError, NodeWires, Position};

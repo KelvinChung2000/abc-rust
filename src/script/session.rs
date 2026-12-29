@@ -350,7 +350,11 @@ impl Session {
                     Some(choices) => Network::Choices(choices),
                     None => Network::Plain(design.aig()),
                 };
-                let input = MapInput { network, timing };
+                let input = MapInput {
+                    network,
+                    timing,
+                    wires: None,
+                };
                 match map_network(&input, library, params)?.mapped {
                     MappedNetwork::OnInput(mapping) => self.mapping = Some(mapping),
                     // Gia_ManFromIfLogic returns a new GIA that Abc_FrameUpdateGia installs.

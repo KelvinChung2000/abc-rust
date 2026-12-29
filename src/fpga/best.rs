@@ -10,16 +10,15 @@ use std::thread::{self, ScopedJoinHandle};
 use crate::aig::Aig;
 use crate::design::Design;
 use crate::io::LutLibrary;
-use crate::map::{MapInput, MapLutParams, MappedNetwork, Network, map_network};
+use crate::map::MapLutParams;
 use crate::opt::dar::{Dc2Params, DchSnapshotParams, choice_miter, dc2, dch_snapshots};
 use crate::opt::sfm::{MfsParams, mfs};
 use crate::proof::dch::{DchParams, compute_choices};
 use crate::sat::BatSat;
-use crate::tim::TimingManager;
 
 use super::{
     FpgaSynthError, FpgaSynthOutput, FpgaSynthParams, LutArch, SCORE_EPS, SynthGoal, SynthTiming,
-    mfs_growth, output_of, rounds_on_swept, score_mapping, sweep_input, wires_output,
+    Timing, mfs_growth, output_of, rounds_on_swept, score_mapping, sweep_input, wires_output,
 };
 
 /// The flow that produced a [`Candidate`].
@@ -79,13 +78,13 @@ pub fn synthesize_best(
     bound: DelayBound,
 ) -> Result<BestSynth, FpgaSynthError> {
     let library = arch.build_library()?;
-    let arrivals = timing.arrivals(aig.cis().len())?;
+    let resolved = timing.resolve(aig)?;
     let base = sweep_input(aig)?;
     if base.num_ands() == 0 {
         return Ok(BestSynth {
             candidates: vec![Candidate {
                 recipe: Recipe::Wires,
-                output: wires_output(base, &library, timing, &arrivals),
+                output: wires_output(base, &library, &resolved),
             }],
             best: 0,
         });
@@ -108,14 +107,14 @@ pub fn synthesize_best(
         0,
         mfs_growth(goals[3].goal),
     ];
-    let (base, library, arrivals) = (&base, &library, arrivals.as_slice());
+    let (base, library, resolved) = (&base, &library, &resolved);
     let (abc9, engine) = thread::scope(|scope| {
-        let abc9 = scope.spawn(|| abc9_recipe(base, library, timing, arrivals));
+        let abc9 = scope.spawn(|| abc9_recipe(base, library, resolved));
         let engine: Vec<_> = goals
             .iter()
             .zip(growths)
             .map(|(params, growth)| {
-                scope.spawn(move || rounds_on_swept(base, library, params, arrivals, growth))
+                scope.spawn(move || rounds_on_swept(base, library, params, resolved, growth))
             })
             .collect();
         (join(abc9), engine.into_iter().map(join).collect::<Vec<_>>())
@@ -176,8 +175,7 @@ fn smaller(a: &FpgaSynthOutput, b: &FpgaSynthOutput) -> Ordering {
 fn abc9_recipe(
     base: &Aig,
     library: &LutLibrary,
-    timing: &SynthTiming,
-    arrivals: &[f32],
+    timing: &Timing,
 ) -> Result<[Candidate; 2], FpgaSynthError> {
     let compressed = dc2(base, &Dc2Params::default())?;
     let snapshots = dch_snapshots(
@@ -192,24 +190,11 @@ fn abc9_recipe(
         &DchParams::abc9_dch(),
         BatSat::default,
     )?;
-    let timing_manager =
-        TimingManager::without_boxes(arrivals.len(), choices.aig().cos().len(), arrivals);
-    let input = MapInput {
-        network: Network::Choices(&choices),
-        timing: &timing_manager,
-    };
-    let params = MapLutParams {
-        wire_delay: timing.wire_delay,
-        ..MapLutParams::default()
-    };
-    let MappedNetwork::Rebuilt { aig, mapping } = map_network(&input, library, &params)?.mapped
-    else {
-        unreachable!("choice network always rebuilds");
-    };
+    let (aig, mapping) = timing.map(&choices, library, MapLutParams::default())?;
     let design = Design::new(aig.clone(), None, None, None, None)?;
     let refined = mfs(&design, &mapping, &MfsParams::default(), BatSat::default)?;
     let candidate = |recipe, aig: Aig, mapping| {
-        let score = score_mapping(&aig, &mapping, library, timing, arrivals);
+        let score = score_mapping(&aig, &mapping, library, timing);
         Candidate {
             recipe,
             output: output_of(aig, mapping, score),

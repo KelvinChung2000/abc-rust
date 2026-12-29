@@ -9,6 +9,7 @@ use crate::io::LutLibrary;
 use crate::map::mapper::Mapper;
 use crate::map::mapping::{Lut, LutMapping};
 use crate::map::subject::{Step, Subject};
+use crate::map::wires::NodeWires;
 use crate::tim::TimingManager;
 
 /// `IF_MAX_LUTSIZE` (if.h).
@@ -79,6 +80,15 @@ pub enum MapError {
         cos: usize,
     },
     #[error(
+        "positions were given for {vars} vars and {placed_cos} COs but the AIG has {aig_vars} and {cos}"
+    )]
+    WireShape {
+        vars: usize,
+        placed_cos: usize,
+        aig_vars: usize,
+        cos: usize,
+    },
+    #[error(
         "boxes are not in topological order: input {input} of box {box_index} depends on CI {ci}, an output of a later box"
     )]
     BoxOrder {
@@ -146,6 +156,8 @@ pub enum Network<'a> {
 pub struct MapInput<'a> {
     pub network: Network<'a>,
     pub timing: &'a TimingManager,
+    /// Wire delays between the vars of `network`, on top of [`MapLutParams::wire_delay`].
+    pub wires: Option<&'a NodeWires<'a>>,
 }
 
 #[derive(Clone, Debug)]
@@ -184,6 +196,7 @@ pub fn map_luts(
     let input = MapInput {
         network: Network::Plain(aig),
         timing: &timing,
+        wires: None,
     };
     match map_network(&input, library, params)?.mapped {
         MappedNetwork::OnInput(mapping) => Ok(mapping),
@@ -211,8 +224,18 @@ pub fn map_network(
             cos: aig.cos().len(),
         });
     }
+    if let Some(wires) = input.wires
+        && (wires.vars.len() != aig.num_vars() || wires.cos.len() != aig.cos().len())
+    {
+        return Err(MapError::WireShape {
+            vars: wires.vars.len(),
+            placed_cos: wires.cos.len(),
+            aig_vars: aig.num_vars(),
+            cos: aig.cos().len(),
+        });
+    }
     let subject = Subject::build(aig, links, timing)?;
-    let mut mapper = Mapper::new(&subject, timing, library, params);
+    let mut mapper = Mapper::new(&subject, input, library, params);
     let rounds = mapper.run(params);
     let mapped = match input.network {
         Network::Plain(aig) => MappedNetwork::OnInput(mapping_on_input(&mapper, aig)?),
@@ -254,7 +277,7 @@ fn validate(library: &LutLibrary, params: &MapLutParams) -> Result<(), MapError>
 fn rotated_leaves(mapper: &Mapper<'_>, var: Var) -> Vec<Var> {
     let mut leaves = mapper.best[var.index()].cut.leaves().to_vec();
     leaves.sort_by(|a, b| {
-        let (da, db) = (mapper.best[a.index()].delay, mapper.best[b.index()].delay);
+        let (da, db) = (mapper.arrival_at(*a, var), mapper.arrival_at(*b, var));
         db.partial_cmp(&da).expect("arrival times are not NaN")
     });
     leaves

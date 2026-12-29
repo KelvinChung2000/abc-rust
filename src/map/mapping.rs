@@ -6,6 +6,7 @@ use thiserror::Error;
 use crate::aig::{Aig, Node, Var};
 use crate::io::LutLibrary;
 use crate::map::mapper::{FLOAT_LARGE, LutCosts};
+use crate::map::wires::NodeWires;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lut {
@@ -190,12 +191,14 @@ impl LutMapping {
 
     /// Latest CO arrival of a mapping that passed [`LutMapping::validate`], with CI `i` arriving
     /// at `ci_arrivals[i]` and each LUT delayed as `If_CutDelay` does under `library` plus
-    /// `wire_delay`. Equals the mapper's final delay. Panics unless there is one arrival per CI.
+    /// `wire_delay` and `wires`. Equals the mapper's final delay for the same `aig` and `wires`.
+    /// Panics unless there is one arrival per CI.
     pub fn delay(
         &self,
         aig: &Aig,
         library: &LutLibrary,
         wire_delay: f32,
+        wires: Option<&NodeWires<'_>>,
         ci_arrivals: &[f32],
     ) -> f32 {
         assert_eq!(ci_arrivals.len(), aig.cis().len(), "one arrival per CI");
@@ -207,7 +210,11 @@ impl LutMapping {
         let mut order: Vec<&Lut> = self.luts.iter().collect();
         order.sort_by_key(|lut| lut.root);
         for lut in order {
-            let mut leaves: Vec<f32> = lut.leaves.iter().map(|l| arrival[l.index()]).collect();
+            let mut leaves: Vec<f32> = lut
+                .leaves
+                .iter()
+                .map(|&l| arrival[l.index()] + wires.map_or(0.0, |w| w.between(l, lut.root)))
+                .collect();
             let pins = costs.delay_of(leaves.len());
             let latest = if costs.per_pin() {
                 leaves.sort_by(|a, b| b.total_cmp(a));
@@ -226,7 +233,10 @@ impl LutMapping {
         }
         aig.cos()
             .iter()
-            .map(|co| arrival[co.var().index()])
+            .enumerate()
+            .map(|(co, lit)| {
+                arrival[lit.var().index()] + wires.map_or(0.0, |w| w.to_co(lit.var(), co))
+            })
             .fold(-FLOAT_LARGE, f32::max)
     }
 

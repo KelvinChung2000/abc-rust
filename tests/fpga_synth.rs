@@ -1,12 +1,13 @@
 mod common;
 
-use abc_rust::aig::{Aig, Lit};
+use abc_rust::aig::{Aig, Lit, Var};
 use abc_rust::fpga::{
-    CiArrivals, DelayBound, FpgaSynthError, FpgaSynthParams, LutArch, Recipe, SynthGoal,
-    SynthRound, SynthTiming, synthesize, synthesize_best, synthesize_each_round, synthesize_rounds,
+    CiArrivals, DelayBound, FpgaSynthError, FpgaSynthParams, LutArch, PlacedWires, Recipe,
+    SynthGoal, SynthRound, SynthTiming, WireDelay, synthesize, synthesize_best,
+    synthesize_each_round, synthesize_rounds,
 };
 use abc_rust::io::{LutEntry, LutLibrary, PinDelays, read_xaig};
-use abc_rust::map::{Lut, LutMapping};
+use abc_rust::map::{DistanceTable, Lut, LutMapping, Position};
 use abc_rust::opt::dar::{ResubParams, resub_aig};
 use abc_rust::opt::lutpack::{LutpackParams, lutpack};
 use abc_rust::proof::dch::{DchParams, compute_choices};
@@ -369,7 +370,7 @@ fn alternating_arrivals(aig: &Aig) -> SynthTiming {
                 .map(|ci| if ci % 2 == 0 { 0.12 } else { 0.0 })
                 .collect(),
         ),
-        wire_delay: 0.0,
+        ..SynthTiming::default()
     }
 }
 
@@ -452,7 +453,7 @@ fn and_free_aig_maps_to_no_luts_and_keeps_ci_arrivals(
     aig.add_co(Lit::TRUE);
     let timing = SynthTiming {
         ci_arrivals: CiArrivals::PerCi(vec![0.5, 0.2]),
-        wire_delay: 0.0,
+        ..SynthTiming::default()
     };
     let params = FpgaSynthParams {
         timing: timing.clone(),
@@ -472,7 +473,7 @@ fn synthesize_best_rejects_an_arrival_per_ci_mismatch() {
     let aig = load_aig("ctrl", 4);
     let timing = SynthTiming {
         ci_arrivals: CiArrivals::PerCi(vec![0.0; aig.cis().len() + 1]),
-        wire_delay: 0.0,
+        ..SynthTiming::default()
     };
     let error =
         synthesize_best(&aig, &LutArch::uniform(4), &timing, DelayBound::LeastDelay).unwrap_err();
@@ -519,4 +520,110 @@ fn bench_epfl_qor() {
             );
         }
     }
+}
+
+fn at(x: f32) -> Position {
+    Position { x, y: 0.0 }
+}
+
+#[rstest]
+fn wires_of_one_length_map_as_a_uniform_delay(
+    #[values("ctrl", "int2float", "i2c")] design: &str,
+    #[values(
+        FpgaSynthParams::area(6),
+        FpgaSynthParams::balanced(6, 0),
+        FpgaSynthParams::delay(6)
+    )]
+    params: FpgaSynthParams,
+) {
+    let aig = load_aig(design, 4);
+    let with_wires = |wires: WireDelay| {
+        let params = FpgaSynthParams {
+            timing: SynthTiming {
+                wires,
+                ..alternating_arrivals(&aig)
+            },
+            ..params.clone()
+        };
+        synthesize(&aig, &params).unwrap()
+    };
+    let uniform = with_wires(WireDelay::Uniform(0.5));
+    let placed = with_wires(WireDelay::Placed(PlacedWires {
+        cis: vec![at(2.0); aig.cis().len()],
+        cos: vec![at(2.0); aig.cos().len()],
+        anchors: Vec::new(),
+        delay: DistanceTable::new(vec![vec![0.5]]).unwrap(),
+    }));
+    assert_eq!(placed.mapping, uniform.mapping);
+    let co_wire = placed.delay - uniform.delay;
+    assert!((co_wire - 0.5).abs() <= 1e-4, "CO wire of {co_wire}");
+}
+
+#[rstest]
+fn a_far_ci_enters_the_last_lut(#[values(0, 1, 2, 3, 4, 5, 6, 7)] far: usize) {
+    let mut aig = Aig::new();
+    let mut layer: Vec<Lit> = (0..8).map(|_| aig.add_ci()).collect();
+    while layer.len() > 1 {
+        layer = layer.chunks(2).map(|p| aig.add_and(p[0], p[1])).collect();
+    }
+    aig.add_co(layer[0]);
+    let params = FpgaSynthParams {
+        timing: SynthTiming {
+            wires: WireDelay::Placed(PlacedWires {
+                cis: (0..8)
+                    .map(|ci| at(if ci == far { 9.0 } else { 0.0 }))
+                    .collect(),
+                cos: vec![at(0.0)],
+                anchors: Vec::new(),
+                delay: DistanceTable::new((0..10).map(|dx| vec![dx as f32]).collect()).unwrap(),
+            }),
+            ..SynthTiming::default()
+        },
+        ..FpgaSynthParams::delay(4)
+    };
+    let output = synthesize(&aig, &params).unwrap();
+    assert_equiv(&aig, &output.aig);
+    assert!(
+        (output.delay - 10.0).abs() <= 1e-3,
+        "one LUT and 9 tiles of wire take 10, not {}",
+        output.delay
+    );
+}
+
+#[rstest]
+#[case(1, 1, None, 9.0, "give one position per CI")]
+#[case(2, 2, None, 9.0, "give one position per CO")]
+#[case(2, 1, Some(1), 9.0, "anchor the root of a placed LUT")]
+#[case(2, 1, None, 10.0, "extend the table")]
+#[case(2, 1, None, f32::NAN, "not finite")]
+fn synthesize_rejects_a_placement_that_does_not_fit(
+    #[case] cis: usize,
+    #[case] cos: usize,
+    #[case] anchor: Option<usize>,
+    #[case] far: f32,
+    #[case] message: &str,
+) {
+    let mut aig = Aig::new();
+    let (a, b) = (aig.add_ci(), aig.add_ci());
+    let and = aig.add_and(a, b);
+    aig.add_co(and);
+    let mut ci_positions = vec![at(0.0); cis];
+    ci_positions[0] = at(far);
+    let params = FpgaSynthParams {
+        timing: SynthTiming {
+            wires: WireDelay::Placed(PlacedWires {
+                cis: ci_positions,
+                cos: vec![at(0.0); cos],
+                anchors: anchor
+                    .map(|var| (Var::from_index(var), at(0.0)))
+                    .into_iter()
+                    .collect(),
+                delay: DistanceTable::new(vec![vec![0.0]; 10]).unwrap(),
+            }),
+            ..SynthTiming::default()
+        },
+        ..FpgaSynthParams::delay(4)
+    };
+    let error = synthesize(&aig, &params).unwrap_err();
+    assert!(error.to_string().contains(message), "{error}");
 }

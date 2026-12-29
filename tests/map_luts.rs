@@ -3,8 +3,8 @@ mod common;
 use abc_rust::aig::{Aig, Lit, Var};
 use abc_rust::io::{LutEntry, LutLibrary, PinDelays, Xaig, read_xaig};
 use abc_rust::map::{
-    MapInput, MapLutParams, MapWarning, MappedNetwork, Network, TimingManager, map_luts,
-    map_network,
+    DistanceTable, MapInput, MapLutParams, MapWarning, MappedNetwork, Network, NodeWires, Position,
+    TimingManager, map_luts, map_network,
 };
 use abc_rust::opt::dar::{DchSnapshotParams, choice_miter, dch_snapshots};
 use abc_rust::proof::dch::{DchParams, compute_choices};
@@ -89,6 +89,7 @@ fn unreachable_delay_target_warns_and_maps() {
     let input = MapInput {
         network: Network::Plain(x.design.aig()),
         timing: &timing,
+        wires: None,
     };
     let outcome = map_network(&input, &lib, &params).unwrap();
     assert!(outcome.warnings.contains(&MapWarning::DelayTargetMissed {
@@ -116,17 +117,20 @@ fn per_pin_library(k: usize) -> LutLibrary {
 }
 
 #[rstest]
-#[case("ctrl", 4, false, 0.0, false)]
-#[case("i2c", 4, true, 0.0, false)]
-#[case("i2c", 6, true, 0.25, false)]
-#[case("router", 6, false, 0.25, true)]
-#[case("cavlc", 6, true, 0.25, true)]
+#[case("ctrl", 4, false, 0.0, false, false)]
+#[case("i2c", 4, true, 0.0, false, false)]
+#[case("i2c", 6, true, 0.25, false, false)]
+#[case("router", 6, false, 0.25, true, false)]
+#[case("cavlc", 6, true, 0.25, true, false)]
+#[case("ctrl", 4, false, 0.0, false, true)]
+#[case("i2c", 6, true, 0.25, false, true)]
 fn mapping_delay_equals_mapper_final_delay(
     #[case] design: &str,
     #[case] k: usize,
     #[case] per_pin: bool,
     #[case] wire_delay: f32,
     #[case] choices: bool,
+    #[case] placed: bool,
 ) {
     let (x, unit) = load(design, k);
     let library = if per_pin { per_pin_library(k) } else { unit };
@@ -157,10 +161,21 @@ fn mapping_delay_equals_mapper_final_delay(
         wire_delay,
         ..MapLutParams::default()
     };
+    let table = DistanceTable::new(vec![vec![0.1, 0.3, 0.4]; 4]).unwrap();
+    let scattered = |i: usize| Position {
+        x: (i * 7 % 13) as f32 / 4.0,
+        y: (i * 5 % 11) as f32 / 5.0,
+    };
+    let wires = placed.then(|| NodeWires {
+        vars: (0..aig.num_vars()).map(|i| Some(scattered(i))).collect(),
+        cos: (0..aig.cos().len()).map(scattered).collect(),
+        delay: &table,
+    });
     let outcome = map_network(
         &MapInput {
             network,
             timing: &timing,
+            wires: wires.as_ref(),
         },
         &library,
         &params,
@@ -170,7 +185,7 @@ fn mapping_delay_equals_mapper_final_delay(
         MappedNetwork::OnInput(mapping) => (aig.clone(), mapping),
         MappedNetwork::Rebuilt { aig, mapping } => (aig, mapping),
     };
-    let delay = mapping.delay(&mapped_aig, &library, wire_delay, &arrivals);
+    let delay = mapping.delay(&mapped_aig, &library, wire_delay, wires.as_ref(), &arrivals);
     assert!(
         (delay - outcome.delay).abs() <= 1e-4,
         "evaluator {delay} against mapper {}",

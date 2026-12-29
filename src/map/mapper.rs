@@ -5,8 +5,9 @@ use std::cmp::Ordering;
 use crate::aig::{Aig, Node, Var};
 use crate::io::{LutLibrary, PairRule, PinDelays};
 use crate::map::cuts::Cut;
-use crate::map::lut_map::{MapLutParams, MapWarning, RoundKind, RoundReport};
+use crate::map::lut_map::{MapInput, MapLutParams, MapWarning, RoundKind, RoundReport};
 use crate::map::subject::{Step, Subject};
+use crate::map::wires::NodeWires;
 use crate::tim::TimingManager;
 
 /// `fEpsilon` (`Gia_ManSetIfParsDefault`).
@@ -119,6 +120,7 @@ impl LutCosts {
 pub(super) struct Mapper<'a> {
     pub(super) subject: &'a Subject,
     timing: &'a TimingManager,
+    wires: Option<&'a NodeWires<'a>>,
     pub(super) lut: LutCosts,
     pub(super) lut_size: usize,
     cuts_max: usize,
@@ -152,7 +154,7 @@ pub(super) struct Mapper<'a> {
 impl<'a> Mapper<'a> {
     pub(super) fn new(
         subject: &'a Subject,
-        timing: &'a TimingManager,
+        input: &MapInput<'a>,
         library: &LutLibrary,
         params: &MapLutParams,
     ) -> Mapper<'a> {
@@ -180,7 +182,8 @@ impl<'a> Mapper<'a> {
         }
         Mapper {
             subject,
-            timing,
+            timing: input.timing,
+            wires: input.wires,
             lut: LutCosts::new(library, params.wire_delay),
             lut_size: library.max_lut_size(),
             cuts_max: params.cuts_per_node,
@@ -207,6 +210,28 @@ impl<'a> Mapper<'a> {
             nets: 0,
             warnings: Vec::new(),
         }
+    }
+
+    /// The delay of the wire from `leaf` to the LUT at `root`.
+    pub(super) fn wire(&self, leaf: Var, root: Var) -> f32 {
+        let source = &self.subject.source;
+        self.wires.map_or(0.0, |wires| {
+            wires.between(source[leaf.index()], source[root.index()])
+        })
+    }
+
+    fn wire_to_co(&self, driver: Var, co: usize) -> f32 {
+        let source = &self.subject.source;
+        self.wires
+            .map_or(0.0, |wires| wires.to_co(source[driver.index()], co))
+    }
+
+    pub(super) fn arrival_at(&self, leaf: Var, root: Var) -> f32 {
+        self.best[leaf.index()].delay + self.wire(leaf, root)
+    }
+
+    fn arrival_at_co(&self, driver: Var, co: usize) -> f32 {
+        self.best[driver.index()].delay + self.wire_to_co(driver, co)
     }
 
     pub(super) fn is_and(&self, var: Var) -> bool {
@@ -299,7 +324,7 @@ impl<'a> Mapper<'a> {
                 }
                 Step::Co(co) => {
                     let driver = subject.aig.cos()[co].var();
-                    self.co_arrival[co] = self.best[driver.index()].delay;
+                    self.co_arrival[co] = self.arrival_at_co(driver, co);
                 }
             }
         }
@@ -362,7 +387,7 @@ impl<'a> Mapper<'a> {
         let mut set: Vec<MappedCut> = Vec::with_capacity(self.cuts_max + 1);
         if !first {
             let mut best = self.best[v];
-            best.delay = self.cut_delay(&best.cut);
+            best.delay = self.cut_delay(var, &best.cut);
             if best.delay > self.required[v] + 2.0 * EPSILON {
                 self.warnings.push(MapWarning::NodeDelayExceedsRequired {
                     node: self.subject.source[v],
@@ -390,7 +415,7 @@ impl<'a> Mapper<'a> {
                 if filter(&mut set, &cut) {
                     continue;
                 }
-                let delay = self.cut_delay(&cut);
+                let delay = self.cut_delay(var, &cut);
                 if delay == -1.0 {
                     continue;
                 }
@@ -513,7 +538,8 @@ impl<'a> Mapper<'a> {
         self.required_glo = aig
             .cos()
             .iter()
-            .map(|co| self.best[co.var().index()].delay)
+            .enumerate()
+            .map(|(co, lit)| self.arrival_at_co(lit.var(), co))
             .fold(-FLOAT_LARGE, |acc, d| if acc < d { d } else { acc });
         if self.area_only && self.delay_target.is_none() && self.relax_ratio == 0 {
             return;
@@ -549,12 +575,13 @@ impl<'a> Mapper<'a> {
                 }
                 Step::Ci { var, ci } => self.ci_required[ci] = self.required[var.index()],
                 Step::Co(co) => {
+                    let driver = subject.aig.cos()[co].var();
                     let required =
                         self.timing
-                            .co_required(co, self.required_glo, &self.ci_required);
-                    let driver = subject.aig.cos()[co].var().index();
-                    if required < self.required[driver] {
-                        self.required[driver] = required;
+                            .co_required(co, self.required_glo, &self.ci_required)
+                            - self.wire_to_co(driver, co);
+                    if required < self.required[driver.index()] {
+                        self.required[driver.index()] = required;
                     }
                 }
             }

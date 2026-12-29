@@ -9,13 +9,13 @@ const FLOW_LIMIT: f32 = 1e32;
 
 impl Mapper<'_> {
     /// Port of `If_CutSortInputPins` (ifTime.c): leaf positions by arrival, latest first (selection sort).
-    fn sort_input_pins(&self, cut: &Cut) -> [usize; MAX_CUT_SIZE] {
+    fn sort_input_pins(&self, root: Var, cut: &Cut) -> [usize; MAX_CUT_SIZE] {
         let leaves = cut.leaves();
         let mut perm = [0usize; MAX_CUT_SIZE];
         let mut delays = [0f32; MAX_CUT_SIZE];
         for (i, leaf) in leaves.iter().enumerate() {
             perm[i] = i;
-            delays[i] = self.best[leaf.index()].delay;
+            delays[i] = self.arrival_at(*leaf, root);
         }
         for i in 0..leaves.len().saturating_sub(1) {
             let mut best = i;
@@ -29,22 +29,22 @@ impl Mapper<'_> {
         perm
     }
 
-    /// Port of `If_CutDelay` (ifTime.c) for a LUT library.
-    pub(super) fn cut_delay(&self, cut: &Cut) -> f32 {
+    /// Port of `If_CutDelay` (ifTime.c) for a LUT library, with the wires from `cut` to `root`.
+    pub(super) fn cut_delay(&self, root: Var, cut: &Cut) -> f32 {
         let pin_delays = self.lut.delay_of(cut.len());
         let mut delay = -FLOAT_LARGE;
         let leaves = cut.leaves();
         if self.lut.per_pin() {
-            let perm = self.sort_input_pins(cut);
+            let perm = self.sort_input_pins(root, cut);
             for (i, &pin_delay) in pin_delays.iter().enumerate() {
-                let current = self.best[leaves[perm[i]].index()].delay + pin_delay;
+                let current = self.arrival_at(leaves[perm[i]], root) + pin_delay;
                 if current > delay {
                     delay = current;
                 }
             }
         } else {
             for leaf in leaves {
-                let current = self.best[leaf.index()].delay + pin_delays[0];
+                let current = self.arrival_at(*leaf, root) + pin_delays[0];
                 if current > delay {
                     delay = current;
                 }
@@ -61,13 +61,14 @@ impl Mapper<'_> {
         let pin_delays = self.lut.delay_of(cut.len());
         let mut updates = [(Var::CONST, 0f32); MAX_CUT_SIZE];
         if self.lut.per_pin() {
-            let perm = self.sort_input_pins(&cut);
+            let perm = self.sort_input_pins(var, &cut);
             for (i, &pin_delay) in pin_delays.iter().enumerate() {
-                updates[i] = (leaves[perm[i]], required - pin_delay);
+                let leaf = leaves[perm[i]];
+                updates[i] = (leaf, required - pin_delay - self.wire(leaf, var));
             }
         } else {
             for (i, &leaf) in leaves.iter().enumerate() {
-                updates[i] = (leaf, required - pin_delays[0]);
+                updates[i] = (leaf, required - pin_delays[0] - self.wire(leaf, var));
             }
         }
         for &(leaf, value) in &updates[..leaves.len()] {
