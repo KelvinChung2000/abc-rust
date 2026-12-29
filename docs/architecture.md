@@ -49,6 +49,7 @@ ABC command reproduces their output. The abc9 script never calls them, and their
 | `fpga` | `synthesize`, `synthesize_rounds`, `synthesize_each_round` | Multi-snapshot AIG optimisation, `dch` choices, `map_network`, `mfs` and `lutpack` for a `LutArch` (uniform, fracturable or dual-output), keeping every feedback round |
 | `fpga::best` | `synthesize_best` | Runs the abc9 recipe (`&dc2; &dch -f -r; &if; &mfs`) and every round of the Delay, Balanced 0% (at its own and at zero `&mfs` growth) and Area goals in parallel on one swept AIG. Keeps the candidate of least area whose delay under `SynthTiming` meets a `DelayBound`: the abc9 recipe's delay or the least delay over all candidates |
 | `map::mapping` | `LutMapping::delay` | Latest CO arrival of a mapping under a LUT library's pin delays, a wire delay and CI arrivals, equal to the mapper's final delay |
+| `map::mapping` | `LutMapping::area`, `LutMapping::pairs` | Area of a mapping under a LUT library. With a dual-output pair rule, a greedy matching gives each LUT at most one partner, and `synthesize` and `synthesize_best` rank results by that area |
 | `opt::dar::resub` | `resub_aig` | Bit-parallel 0- to 3-resubstitution over reconvergence-driven cuts, after `Abc_NtkResubstitute` (abcResub.c) |
 | `opt::dar` | `balance_aig`, `rewrite_aig`, `refactor_aig` | AIG-level wrappers of the `&dc2` building blocks |
 | `opt::lutpack` | `lutpack` | Support minimisation, single-fanout collapse and cone resynthesis over a LUT mapping |

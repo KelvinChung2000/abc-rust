@@ -239,6 +239,7 @@ pub struct FpgaSynthOutput {
     /// Latest CO arrival under [`SynthTiming`]; `-1e20` (`-IF_FLOAT_LARGE`) when every CO is
     /// a constant.
     pub delay: f32,
+    /// [`LutMapping::area`]: LUTs that share a dual-output cell cost `sub_lut_area` each.
     pub area: f32,
 }
 
@@ -261,16 +262,8 @@ fn score_mapping(
     arrivals: &[f32],
 ) -> Score {
     let stats = mapping.stats(aig);
-    let area: f32 = mapping
-        .luts
-        .iter()
-        .map(|l| {
-            let sz = l.leaves.len().clamp(1, library.max_lut_size());
-            library.entry(sz).area
-        })
-        .sum();
     Score {
-        area,
+        area: mapping.area(library),
         luts: stats.lut_count,
         edges: stats.edge_count,
         depth: stats.levels as usize,
