@@ -1,8 +1,9 @@
 //! The resubstitution loop (ABC's `opt/sfm/sfmCore.c`).
 
 use crate::opt::sfm::MfsParams;
-use crate::opt::sfm::ntk::{Network, ObjId};
-use crate::opt::sfm::screen::RemovalScreen;
+use crate::opt::sfm::ntk::{Network, ObjId, Stamps};
+use crate::opt::sfm::screen::Screen;
+use crate::opt::sfm::sim::Patterns;
 use crate::opt::sfm::solve::{Interpolant, WindowSolver};
 use crate::opt::sfm::window::{Window, WindowBuilder, WindowLimits};
 use crate::sat::{SatSolver, SatVar};
@@ -15,6 +16,9 @@ const SUPPORT_MAX: usize = 8;
 /// Most nodes guessed at a time, per thread.
 const LOOKAHEAD: usize = 4;
 
+/// Pairs are formed of this many first divisors of a window.
+pub const PAIR_DIVISORS: usize = 48;
+
 /// Fanin `f` of a node replaced by `new_fanins`, with the new function of the node.
 struct Edit {
     f: usize,
@@ -22,7 +26,7 @@ struct Edit {
     truth: Vec<u64>,
 }
 
-/// All that [`Worker::solve`] reads of a node, besides the functions of the window's objects.
+/// All that the answer for a node depends on, besides the functions of the window's objects.
 #[derive(PartialEq, Eq)]
 struct Problem {
     window: Window,
@@ -46,12 +50,6 @@ struct History {
     last_edit: Vec<usize>,
 }
 
-/// Traversal and simulation state, reused across nodes.
-struct Worker {
-    builder: WindowBuilder,
-    screen: RemovalScreen,
-}
-
 /// Port of Sfm_NtkPerform (sfmCore.c). Returns how many nodes changed. The loop commits nodes
 /// in ABC's order. When the next node has no current guess, threads guess it and the nodes
 /// after it. That batch starts at one node after an edit and doubles while no edit follows.
@@ -68,7 +66,9 @@ pub fn perform<S: SatSolver>(
     };
     let nodes: Vec<ObjId> = ntk.nodes().filter(|&n| !ntk.is_fixed(n)).collect();
     let mut guesses: Vec<Option<Guess>> = nodes.iter().map(|_| None).collect();
-    let idle: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
+    let idle: Mutex<Vec<WindowBuilder>> = Mutex::new(Vec::new());
+    let mut patterns = Patterns::new(ntk);
+    let mut reached = Stamps::new(ntk.obj_count());
     let mut history = History {
         edits: 0,
         last_edit: vec![0; ntk.obj_count()],
@@ -87,7 +87,7 @@ pub fn perform<S: SatSolver>(
             let is_current = |g: &Guess| g.edits == history.edits;
             if !guesses[next].as_ref().is_some_and(is_current) {
                 let end = nodes.len().min(next + batch);
-                let (snapshot, history) = (&*ntk, &history);
+                let (snapshot, history, patterns) = (&*ntk, &history, &patterns);
                 guesses[next..end]
                     .par_iter_mut()
                     .zip(&nodes[next..end])
@@ -95,15 +95,20 @@ pub fn perform<S: SatSolver>(
                     .filter(|(_, node)| is_tried(snapshot, **node, params))
                     .for_each(|(guess, &node)| {
                         let pooled = idle.lock().expect("no worker panicked").pop();
-                        let mut worker = pooled.unwrap_or_else(|| Worker::new(snapshot));
-                        let problem = worker.problem(snapshot, node, params, &limits);
+                        let mut builder =
+                            pooled.unwrap_or_else(|| WindowBuilder::new(snapshot.obj_count()));
+                        let problem = Problem::new(&mut builder, snapshot, node, params, &limits);
+                        idle.lock().expect("no worker panicked").push(builder);
                         let edit = match guess.take() {
                             Some(old) if old.answers(&problem, history) => old.edit,
                             _ => problem
                                 .as_ref()
-                                .and_then(|p| worker.solve(snapshot, p, params, new_solver)),
+                                .filter(|p| {
+                                    Screen::new(snapshot, &p.window, params, patterns, new_solver)
+                                        .may_change()
+                                })
+                                .and_then(|p| node_resub(snapshot, p, params, new_solver)),
                         };
-                        idle.lock().expect("no worker panicked").push(worker);
                         *guess = Some(Guess {
                             problem,
                             edit,
@@ -115,6 +120,7 @@ pub fn perform<S: SatSolver>(
             let guess = guesses[next].take().expect("the batch starts at this node");
             let Some(edit) = guess.edit else { break };
             apply(ntk, node, &edit);
+            patterns.update(ntk, node, &mut reached);
             history.edits += 1;
             history.last_edit[node.index()] = history.edits;
             batch = 1;
@@ -148,17 +154,10 @@ impl Guess {
     }
 }
 
-impl Worker {
-    fn new(ntk: &Network) -> Worker {
-        Worker {
-            builder: WindowBuilder::new(ntk.obj_count()),
-            screen: RemovalScreen::new(ntk),
-        }
-    }
-
+impl Problem {
     /// The window and fanins to try at `node`, or `None` when there is nothing to try.
-    fn problem(
-        &mut self,
+    fn new(
+        builder: &mut WindowBuilder,
         ntk: &Network,
         node: ObjId,
         params: &MfsParams,
@@ -169,12 +168,9 @@ impl Worker {
         if ntk.fanin_count(node) == 0 {
             return None;
         }
-        let window = self.builder.create(ntk, node, limits)?;
-        let (critical, mut removable): (Vec<usize>, Vec<usize>) = (0..ntk.fanin_count(node))
-            .partition(|&f| {
-                let fanin = ntk.fanins(node)[f];
-                ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1
-            });
+        let window = builder.create(ntk, node, limits)?;
+        let (critical, mut removable): (Vec<usize>, Vec<usize>) =
+            (0..ntk.fanin_count(node)).partition(|&f| is_critical(ntk, ntk.fanins(node)[f]));
         if params.area_only {
             removable.clear();
         }
@@ -184,44 +180,29 @@ impl Worker {
             removable,
         })
     }
+}
 
-    /// Port of Sfm_NodeResub (sfmCore.c): tries the critical fanins with resubstitution, then
-    /// the removable ones with removal only. Removals after the last one that simulation cannot
-    /// refute are skipped: they would all fail, and earlier ones still run because they change
-    /// the solver state that later answers depend on.
-    fn solve<S: SatSolver>(
-        &mut self,
-        ntk: &Network,
-        problem: &Problem,
-        params: &MfsParams,
-        new_solver: &impl Fn() -> S,
-    ) -> Option<Edit> {
-        let Problem {
-            window,
-            critical,
-            removable,
-        } = problem;
-        let mut removable = removable.as_slice();
-        if !removable.is_empty() {
-            let care = self.screen.simulate(ntk, window);
-            let last = removable.iter().rposition(|&f| {
-                let mut others = ntk.fanins(window.pivot).to_vec();
-                others.remove(f);
-                !care.refutes(&others)
-            });
-            removable = &removable[..last.map_or(0, |last| last + 1)];
-        }
-        if critical.is_empty() && removable.is_empty() {
-            return None;
-        }
-        let mut solver = WindowSolver::new(ntk, window, new_solver(), params.conflict_limit)?;
-        let mut first_edit = |fanins: &[usize], remove_only: bool| {
-            fanins
-                .iter()
-                .find_map(|&f| resub_solve(ntk, window, &mut solver, f, remove_only, params))
-        };
-        first_edit(critical, false).or_else(|| first_edit(removable, true))
-    }
+/// Whether dropping `fanin` from its fanout removes a node.
+pub fn is_critical(ntk: &Network, fanin: ObjId) -> bool {
+    ntk.is_node(fanin) && ntk.fanout_count(fanin) == 1
+}
+
+/// Port of Sfm_NodeResub (sfmCore.c): tries the critical fanins with resubstitution, then
+/// the removable ones with removal only.
+fn node_resub<S: SatSolver>(
+    ntk: &Network,
+    problem: &Problem,
+    params: &MfsParams,
+    new_solver: &impl Fn() -> S,
+) -> Option<Edit> {
+    let window = &problem.window;
+    let mut solver = WindowSolver::new(ntk, window, new_solver(), params.conflict_limit)?;
+    let mut first_edit = |fanins: &[usize], remove_only: bool| {
+        fanins
+            .iter()
+            .find_map(|&f| resub_solve(ntk, window, &mut solver, f, remove_only, params))
+    };
+    first_edit(&problem.critical, false).or_else(|| first_edit(&problem.removable, true))
 }
 
 fn apply(ntk: &mut Network, node: ObjId, edit: &Edit) {
@@ -305,7 +286,7 @@ fn resub_solve<S: SatSolver>(
             {
                 // Try 2-divisor replacement to eliminate the single-fanout fanin `removed`.
                 let mut tries = 0;
-                let div_lim = window.divs.len().min(48);
+                let div_lim = window.divs.len().min(PAIR_DIVISORS);
                 let mut found = None;
                 while tries < 8 && solver.cex_count() < 64 {
                     let mask = u64::MAX >> (64 - solver.cex_count());
@@ -373,13 +354,17 @@ mod tests {
             .collect()
     }
 
-    fn perform_one_by_one(ntk: &mut Network, params: &MfsParams, limits: &WindowLimits) -> usize {
-        let mut worker = Worker::new(ntk);
+    fn perform_without_screen(
+        ntk: &mut Network,
+        params: &MfsParams,
+        limits: &WindowLimits,
+    ) -> usize {
+        let mut builder = WindowBuilder::new(ntk.obj_count());
         let mut changed = 0;
         for node in ntk.nodes() {
             let mut edits = 0;
-            while let Some(problem) = worker.problem(ntk, node, params, limits)
-                && let Some(edit) = worker.solve(ntk, &problem, params, &BatSat::default)
+            while let Some(p) = Problem::new(&mut builder, ntk, node, params, limits)
+                && let Some(edit) = node_resub(ntk, &p, params, &BatSat::default)
             {
                 apply(ntk, node, &edit);
                 edits += 1;
@@ -390,7 +375,7 @@ mod tests {
     }
 
     #[rstest]
-    fn perform_equals_solving_nodes_one_by_one(
+    fn perform_equals_the_sequential_loop_without_screen(
         #[values(0, 1, 46, 73, 110, 181, 247, 402)] seed: u32,
         #[values(1, 8)] threads: usize,
     ) {
@@ -405,7 +390,7 @@ mod tests {
             window_size_max: params.window_size_max,
             level_max: expected.max_level(),
         };
-        let expected_changed = perform_one_by_one(&mut expected, &params, &limits);
+        let expected_changed = perform_without_screen(&mut expected, &params, &limits);
         assert!(expected_changed > 1, "the network needs several edits");
 
         let mut ntk = random_network(seed);

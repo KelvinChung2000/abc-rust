@@ -1,118 +1,108 @@
-//! Random simulation of one window, to skip SAT calls on fanins that cannot be removed.
+//! Finds the nodes that resubstitution cannot change, mostly without SAT.
 
-use crate::aig::random::Random;
+use crate::opt::sfm::MfsParams;
 use crate::opt::sfm::ntk::{Network, ObjId};
+use crate::opt::sfm::resub::{PAIR_DIVISORS, is_critical};
+use crate::opt::sfm::sim::{Patterns, WindowPatterns};
+use crate::opt::sfm::solve::{Interpolant, WindowSolver};
 use crate::opt::sfm::window::Window;
+use crate::sat::{SatSolver, SatVar};
 
-const WORDS: usize = 16;
-
-/// One value per simulation pattern.
-type Patterns = [u64; WORDS];
-
-/// Input patterns of a network and the per-object values of the last simulated window.
-pub struct RemovalScreen {
-    inputs: Vec<Patterns>,
-    values: Vec<Patterns>,
-    /// Values with the pivot complemented; equal to `values` outside the pivot's TFO.
-    flipped: Vec<Patterns>,
+/// Asks whether some resubstitution of the pivot exists. The solver, built by the first query
+/// that needs it, sees only what neither the patterns nor its own counterexamples refute.
+pub struct Screen<'a, S, F> {
+    ntk: &'a Network,
+    window: &'a Window,
+    params: &'a MfsParams,
+    new_solver: &'a F,
+    patterns: WindowPatterns<'a>,
+    solver: Option<WindowSolver<S>>,
 }
 
-/// The observable patterns of a pivot, split by the pivot's value.
-pub struct CareSet<'a> {
-    screen: &'a RemovalScreen,
-    onset: Patterns,
-    offset: Patterns,
-}
-
-impl RemovalScreen {
-    pub fn new(ntk: &Network) -> RemovalScreen {
-        let mut random = Random::reset();
-        let mut word = || (u64::from(random.next_u32()) << 32) | u64::from(random.next_u32());
-        let inputs = (0..ntk.obj_count())
-            .take_while(|&i| ntk.is_pi(ObjId::from_index(i)))
-            .map(|_| std::array::from_fn(|_| word()))
-            .collect();
-        RemovalScreen {
-            inputs,
-            values: vec![[0; WORDS]; ntk.obj_count()],
-            flipped: vec![[0; WORDS]; ntk.obj_count()],
+impl<'a, S: SatSolver, F: Fn() -> S> Screen<'a, S, F> {
+    pub fn new(
+        ntk: &'a Network,
+        window: &'a Window,
+        params: &'a MfsParams,
+        patterns: &'a Patterns,
+        new_solver: &'a F,
+    ) -> Self {
+        Screen {
+            ntk,
+            window,
+            params,
+            new_solver,
+            patterns: WindowPatterns::new(ntk, patterns, window),
+            solver: None,
         }
     }
 
-    pub fn simulate(&mut self, ntk: &Network, window: &Window) -> CareSet<'_> {
-        for &obj in &window.order {
-            let i = obj.index();
-            if ntk.is_pi(obj) {
-                self.values[i] = self.inputs[i];
-                self.flipped[i] = self.inputs[i];
-                continue;
-            }
-            self.values[i] = evaluate(ntk, obj, &self.values);
-            self.flipped[i] = if obj == window.pivot {
-                self.values[i].map(|w| !w)
-            } else if ntk.fanins(obj).iter().any(|f| self.differs(*f)) {
-                evaluate(ntk, obj, &self.flipped)
-            } else {
-                self.values[i]
-            };
-        }
-        let mut observable = [if window.roots.is_empty() { u64::MAX } else { 0 }; WORDS];
-        for root in &window.roots {
-            let (old, new) = (self.values[root.index()], self.flipped[root.index()]);
-            for (o, (a, b)) in observable.iter_mut().zip(old.iter().zip(&new)) {
-                *o |= a ^ b;
-            }
-        }
-        let pivot = self.values[window.pivot.index()];
-        CareSet {
-            onset: std::array::from_fn(|w| observable[w] & pivot[w]),
-            offset: std::array::from_fn(|w| observable[w] & !pivot[w]),
-            screen: self,
-        }
+    /// `false` proves that Sfm_NodeResub finds no edit.
+    pub fn may_change(&mut self) -> bool {
+        (0..self.ntk.fanin_count(self.window.pivot)).any(|f| self.may_drop(f))
     }
 
-    fn differs(&self, obj: ObjId) -> bool {
-        self.values[obj.index()] != self.flipped[obj.index()]
-    }
-}
-
-impl CareSet<'_> {
-    /// Whether two simulated patterns prove that the pivot is not a function of `fanins`.
-    /// `false` proves nothing.
-    pub fn refutes(&self, fanins: &[ObjId]) -> bool {
-        self.overlap(self.onset, self.offset, fanins)
-    }
-
-    fn overlap(&self, onset: Patterns, offset: Patterns, fanins: &[ObjId]) -> bool {
-        if onset == [0; WORDS] || offset == [0; WORDS] {
+    fn may_drop(&mut self, f: usize) -> bool {
+        let (ntk, window, params) = (self.ntk, self.window, self.params);
+        let node = window.pivot;
+        let mut kept = ntk.fanins(node).to_vec();
+        let removed = kept.remove(f);
+        let critical = is_critical(ntk, removed);
+        if !critical && params.area_only {
             return false;
         }
-        let Some((fanin, rest)) = fanins.split_first() else {
+        if let Some(solver) = &mut self.solver {
+            solver.reset_cexes();
+        }
+        if !self.patterns.refute(&kept) && self.may_suffice(&kept, &[]) {
+            return true;
+        }
+        if !critical || params.rr_only {
+            return false;
+        }
+        let mut single: Vec<[ObjId; 1]> = window.divs.iter().map(|&div| [div]).collect();
+        if self.may_help(&kept, &mut single) {
+            return true;
+        }
+        if params
+            .max_lut_size
+            .is_none_or(|max| ntk.fanin_count(node) >= max)
+        {
+            return false;
+        }
+        let near: Vec<ObjId> = (window.divs.iter().take(PAIR_DIVISORS).copied())
+            .filter(|div| !ntk.fanins(node).contains(div))
+            .collect();
+        let mut pairs: Vec<[ObjId; 2]> = (near.iter().enumerate())
+            .flat_map(|(i, &a)| near[i + 1..].iter().map(move |&b| [a, b]))
+            .collect();
+        self.may_help(&kept, &mut pairs)
+    }
+
+    /// Whether the pivot may be a function of `kept` and one of `sets`.
+    fn may_help<const N: usize>(&mut self, kept: &[ObjId], sets: &mut Vec<[ObjId; N]>) -> bool {
+        self.patterns.retain_allowed(kept, sets);
+        sets.iter().any(|set| {
+            let refuted = |s: &WindowSolver<S>| !s.cexes_are_separated_by(set);
+            !self.solver.as_ref().is_some_and(refuted) && self.may_suffice(kept, set)
+        })
+    }
+
+    /// Whether the pivot is a function of `kept` and `new`, or the solver cannot tell.
+    fn may_suffice(&mut self, kept: &[ObjId], new: &[ObjId]) -> bool {
+        if self.solver.is_none() {
+            let limit = self.params.conflict_limit;
+            self.solver = WindowSolver::new(self.ntk, self.window, (self.new_solver)(), limit);
+        }
+        let Some(solver) = &mut self.solver else {
             return true;
         };
-        let value = &self.screen.values[fanin.index()];
-        let where_one = |p: &Patterns| std::array::from_fn(|w| p[w] & value[w]);
-        let where_zero = |p: &Patterns| std::array::from_fn(|w| p[w] & !value[w]);
-        self.overlap(where_one(&onset), where_one(&offset), rest)
-            || self.overlap(where_zero(&onset), where_zero(&offset), rest)
-    }
-}
-
-fn evaluate(ntk: &Network, obj: ObjId, values: &[Patterns]) -> Patterns {
-    let truth = ntk.truth(obj);
-    let fanins = ntk.fanins(obj);
-    let mut cofactors: Vec<Patterns> = (0..1usize << fanins.len())
-        .map(|m| [0u64.wrapping_sub((truth[m / 64] >> (m % 64)) & 1); WORDS])
-        .collect();
-    for fanin in fanins {
-        let select = &values[fanin.index()];
-        for m in 0..cofactors.len() / 2 {
-            let (low, high) = (cofactors[2 * m], cofactors[2 * m + 1]);
-            cofactors[m] = std::array::from_fn(|w| low[w] ^ ((low[w] ^ high[w]) & select[w]));
+        if solver.is_full() {
+            return true;
         }
-        cofactors.truncate(cofactors.len() / 2);
+        let candidates: Vec<SatVar> = kept.iter().chain(new).map(|&k| solver.var(k)).collect();
+        solver.interpolant(&candidates) != Interpolant::Infeasible
     }
-    cofactors[0]
 }
 
 #[cfg(test)]
@@ -121,7 +111,6 @@ mod tests {
 
     use super::*;
     use crate::opt::sfm::ntk::random_network;
-    use crate::opt::sfm::solve::{Interpolant, WindowSolver};
     use crate::opt::sfm::window::{WindowBuilder, WindowLimits};
     use crate::sat::BatSat;
 
@@ -134,16 +123,17 @@ mod tests {
             window_size_max: None,
             level_max: ntk.max_level(),
         };
+        let params = MfsParams::default();
         let mut builder = WindowBuilder::new(ntk.obj_count());
-        let mut screen = RemovalScreen::new(&ntk);
+        let patterns = Patterns::new(&ntk);
         let mut verdicts = [0; 2];
         for node in ntk.nodes() {
             let window = builder.create(&ntk, node, &limits).expect("no size limit");
-            let care = screen.simulate(&ntk, &window);
+            let mut screen = Screen::new(&ntk, &window, &params, &patterns, &BatSat::default);
             for f in 0..ntk.fanin_count(node) {
                 let mut others = ntk.fanins(node).to_vec();
                 others.remove(f);
-                let refuted = care.refutes(&others);
+                let refuted = screen.patterns.refute(&others);
                 let infeasible = WindowSolver::new(&ntk, &window, BatSat::default(), None)
                     .is_some_and(|mut solver| {
                         let candidates: Vec<_> = others.iter().map(|&o| solver.var(o)).collect();
